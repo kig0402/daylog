@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F6F7F9" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>데이로그 — 하루를 남기는 가장 조용한 방법</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <link rel="stylesheet" href="styles.css?v=1.0.1" />
+</head>
+<body>
+  <!-- ===================== 아이콘 스프라이트 ===================== -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12"/><circle cx="4" cy="6.5" r="1.25" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="4" cy="17.5" r="1.25" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.2" y="5" width="17.6" height="15.8" rx="3.4"/><path d="M3.2 10h17.6M8 2.8v4M16 2.8v4"/></symbol>
+    <symbol id="i-memories" viewBox="0 0 24 24"><path d="M3.6 12a8.4 8.4 0 1 0 2.6-6.1"/><path d="M3.2 3.8v4.4h4.4"/><path d="M12 7.6v4.9l3.3 2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.8l7.2 3v5.6c0 4.5-2.9 7.9-7.2 9.8-4.3-1.9-7.2-5.3-7.2-9.8V5.8z"/><path d="M8.8 12.1l2.3 2.3 4.2-4.3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20.2 20.2l-3.7-3.7"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.6A8.6 8.6 0 1 1 9.4 3.5a6.9 6.9 0 0 0 11.1 11.1z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.3M12 19.2v2.3M4.5 4.5l1.6 1.6M17.9 17.9l1.6 1.6M2.5 12h2.3M19.2 12h2.3M4.5 19.5l1.6-1.6M17.9 6.1l1.6-1.6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M14.8 5.2L8 12l6.8 6.8"/></symbol>
+    <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9.2 5.2L16 12l-6.8 6.8"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.2 7V4.4h5.6V7M6.6 7l.9 13h9l.9-13M10 11v5.2M14 11v5.2"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20l1.1-4.2L16.4 4.5a2.1 2.1 0 0 1 3 3L8.1 18.9 4 20z"/><path d="M14.6 6.3l3.1 3.1"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4.2" width="18" height="15.6" rx="3.2"/><circle cx="8.6" cy="9.6" r="1.6"/><path d="M4 17l5-5 4 4 3-3 4.2 4.2"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s7-5.7 7-11a7 7 0 1 0-14 0c0 5.3 7 11 7 11z"/><circle cx="12" cy="10" r="2.4"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5h10.2a4 4 0 0 0 .6-7.95A6.2 6.2 0 0 0 6 9.7 4.4 4.4 0 0 0 7 18.5z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.4 4.4L19 7.4"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11l4.5 4.4L16.5 11M4 20h16"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 20V9M7.5 13L12 8.6 16.5 13M4 4h16"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3.6 12a8.4 8.4 0 1 0 2.6-6.1"/><path d="M3.2 3.8v4.4h4.4"/><path d="M12 7.8v4.7l3.4 2"/></symbol>
+    <symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13.2" r="7.4"/><path d="M12 9.2v4l2.6 1.6M9 2.4h6M12 2.4v3"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.2" y="10.4" width="15.6" height="10.4" rx="3.2"/><path d="M8 10.4V8a4 4 0 0 1 8 0v2.4"/><circle cx="12" cy="15.6" r="1.4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-fingerprint" viewBox="0 0 24 24"><path d="M5.6 10.8a6.4 6.4 0 0 1 12.8 0c0 1.3-.1 2.3-.2 3.2"/><path d="M8.4 11.6a3.6 3.6 0 0 1 7.2 0v3.1a6.5 6.5 0 0 1-.8 3.2"/><path d="M12 11.8v5.4"/><path d="M5.2 14.6c0 1.9.5 3.4 1.4 4.7"/><path d="M18.6 14.8c-.2 2-.8 3.6-1.8 5"/><path d="M8.6 16.2c0 1.4.4 2.6 1 3.6"/><path d="M15.4 16c-.1 1.5-.4 2.8-.9 3.9"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5.8" rx="7.8" ry="2.9"/><path d="M4.2 5.8v6.1c0 1.6 3.5 2.9 7.8 2.9s7.8-1.3 7.8-2.9V5.8"/><path d="M4.2 11.9v6.2c0 1.6 3.5 2.9 7.8 2.9s7.8-1.3 7.8-2.9v-6.2"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="M11 12.6l8.4-8.4M16.4 7.2l3 3M14 9.6l2.4 2.4"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11 3.5l1.8 4.7 4.7 1.8-4.7 1.8L11 16.5l-1.8-4.7L4.5 10l4.7-1.8z"/><path d="M18.5 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.3h4.3"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.2"/><circle cx="12" cy="7.8" r="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.4l2.6 5.4 5.9.8-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.6l5.9-.8z"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3.5 9.5a12.5 12.5 0 0 1 17 0M6.5 12.8a8.2 8.2 0 0 1 11 0M9.5 16a4 4 0 0 1 5 0"/><circle cx="12" cy="19.2" r="1.1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.2c2.8-.9 5.5-.7 8 1v13.3c-2.5-1.7-5.2-1.9-8-1z"/><path d="M20 5.2c-2.8-.9-5.5-.7-8 1v13.3c2.5-1.7 5.2-1.9 8-1z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.4 7.2a2.6 2.6 0 0 1 2.6-2.6h4l2 2.4h6.4a2.6 2.6 0 0 1 2.6 2.6v7.8a2.6 2.6 0 0 1-2.6 2.6H6a2.6 2.6 0 0 1-2.6-2.6z"/></symbol>
+  </svg>
+
+  <!-- ===================== PC 좌측 사이드바 ===================== -->
+  <aside class="sidebar" id="pcSidebar" aria-label="데스크톱 메뉴">
+    <div class="side-brand">
+      <span class="brand-mark"><svg><use href="#i-book"/></svg></span>
+      <span class="side-brand-text"><strong>데이로그</strong><small>DayLog</small></span>
+    </div>
+    <button class="side-new" id="sideNewBtn"><svg class="ic"><use href="#i-plus"/></svg>새 일기 쓰기</button>
+    <nav class="side-nav" aria-label="주요 메뉴">
+      <button class="side-item active" data-tab="list"><svg class="ic"><use href="#i-list"/></svg><span>목록</span></button>
+      <button class="side-item" data-tab="calendar"><svg class="ic"><use href="#i-calendar"/></svg><span>캘린더</span></button>
+      <button class="side-item" data-tab="memories"><svg class="ic"><use href="#i-memories"/></svg><span>추억</span><em class="side-badge" id="sideMemBadge">4</em></button>
+      <button class="side-item" data-tab="backup"><svg class="ic"><use href="#i-shield"/></svg><span>설정 · 백업</span></button>
+    </nav>
+    <div class="side-spacer"></div>
+    <div class="side-block">
+      <div class="side-label">화면 모드</div>
+      <div class="seg mini" id="sideThemeSeg" role="group" aria-label="화면 모드">
+        <button data-theme-set="light">라이트</button>
+        <button data-theme-set="dark">다크</button>
+        <button data-theme-set="auto">자동</button>
+      </div>
+    </div>
+    <div class="side-status" id="sideStatus">
+      <div class="ss-row"><span class="ss-dot"></span><span>자동 백업 켜짐</span></div>
+      <div class="ss-sub" id="sideStatusSub">마지막 백업 · 오늘 오후 11:12</div>
+    </div>
+  </aside>
+
+  <!-- ===================== 앱 본문 ===================== -->
+  <div id="app">
+    <header class="topbar" id="topbar">
+      <div class="tb-brand">
+        <span class="brand-mark sm"><svg><use href="#i-book"/></svg></span>
+        <span class="tb-name">데이로그</span>
+      </div>
+      <div class="tb-actions">
+        <button class="icon-btn" id="tbSearchBtn" aria-label="검색"><svg class="ic"><use href="#i-search"/></svg></button>
+        <button class="icon-btn" id="tbThemeBtn" aria-label="라이트·다크 전환"><svg class="ic"><use href="#i-moon"/></svg></button>
+        <button class="icon-btn" id="tbLockBtn" aria-label="잠금 화면"><svg class="ic"><use href="#i-lock"/></svg></button>
+      </div>
+    </header>
+
+    <main class="main" id="main">
+      <!-- ---------- 1. 목록 ---------- -->
+      <section class="view active" id="view-list" data-view="list" aria-label="목록">
+        <div class="view-head desk-only">
+          <div><h1>기록</h1><p>하루를 차곡차곡 모은 일기장</p></div>
+          <span class="head-count" id="listHeadCount"></span>
+        </div>
+        <button class="today-banner" id="todayBanner" type="button"></button>
+        <div class="list-tools">
+          <div class="searchbox">
+            <svg class="ic"><use href="#i-search"/></svg>
+            <input id="listSearch" type="search" inputmode="search" placeholder="제목, 내용, 장소, 태그로 찾기" autocomplete="off" aria-label="일기 검색" />
+            <button id="searchClear" class="search-clear" type="button" aria-label="검색어 지우기" hidden><svg class="ic"><use href="#i-x"/></svg></button>
+          </div>
+          <div class="chips" id="tagChips" role="tablist" aria-label="태그 필터"></div>
+        </div>
+        <div id="listContainer"></div>
+      </section>
+
+      <!-- ---------- 2. 캘린더 ---------- -->
+      <section class="view" id="view-calendar" data-view="calendar" aria-label="캘린더">
+        <div class="view-head desk-only">
+          <div><h1>캘린더</h1><p>사진으로 한눈에 보는 한 달</p></div>
+        </div>
+        <div class="cal-head">
+          <div class="cal-head-text">
+            <div class="cal-month" id="calTitle">2027년 1월</div>
+            <div class="cal-sub" id="calSub"></div>
+          </div>
+          <div class="cal-nav">
+            <button id="calPrev" class="cal-arrow" type="button" aria-label="이전 달"><svg class="ic"><use href="#i-chev-left"/></svg></button>
+            <button id="calToday" class="cal-today-btn" type="button">오늘</button>
+            <button id="calNext" class="cal-arrow" type="button" aria-label="다음 달"><svg class="ic"><use href="#i-chev-right"/></svg></button>
+          </div>
+        </div>
+        <div class="cal-wrap">
+          <div class="cal-weekdays" id="calWeekdays"></div>
+          <!-- 하루투두식 3패널 스와이프 트랙: [이전 달 | 이번 달 | 다음 달] -->
+          <div class="cal-pager" id="calPager">
+            <div class="cal-track" id="calTrack">
+              <div class="cal-panel cal-panel-prev" data-cal-panel="prev"><div class="cal-grid" id="calGridPrev"></div></div>
+              <div class="cal-panel cal-panel-cur" data-cal-panel="cur"><div class="cal-grid" id="calGrid"></div></div>
+              <div class="cal-panel cal-panel-next" data-cal-panel="next"><div class="cal-grid" id="calGridNext"></div></div>
+            </div>
+          </div>
+          <div class="cal-legend">
+            <span><i class="lg lg-photo"></i>사진 일기</span>
+            <span><i class="lg lg-dot"></i>글만 있는 날</span>
+            <span><i class="lg lg-ring"></i>오늘 · 선택한 날</span>
+          </div>
+        </div>
+        <!-- 모바일: 바텀시트 / PC: 달력 아래 패널 -->
+        <div class="day-backdrop" id="dayBackdrop" hidden></div>
+        <section class="day-panel" id="dayPanel" aria-label="선택한 날의 일기" aria-hidden="true">
+          <div class="day-sheet-grip" id="dayGrip"><span></span></div>
+          <div id="dayPanelInner"></div>
+        </section>
+      </section>
+
+      <!-- ---------- 3. 추억 ---------- -->
+      <section class="view" id="view-memories" data-view="memories" aria-label="추억">
+        <div class="view-head desk-only">
+          <div><h1>과거의 오늘</h1><p>몇 년 전 오늘의 나를 만나요</p></div>
+        </div>
+        <div class="mem-head">
+          <div class="mem-title-row">
+            <div>
+              <h2 class="mem-title">과거의 오늘</h2>
+              <p class="mem-sub" id="memSub"></p>
+            </div>
+            <span class="mem-years-badge" id="memYearsBadge"></span>
+          </div>
+          <div class="mem-datepicker">
+            <button id="memPrev" class="date-arrow" type="button" aria-label="어제"><svg class="ic"><use href="#i-chev-left"/></svg></button>
+            <button id="memDateLabel" class="date-label" type="button"></button>
+            <button id="memNext" class="date-arrow" type="button" aria-label="내일"><svg class="ic"><use href="#i-chev-right"/></svg></button>
+          </div>
+        </div>
+        <div id="memContent"></div>
+      </section>
+
+      <!-- ---------- 4. 설정 · 백업 ---------- -->
+      <section class="view" id="view-backup" data-view="backup" aria-label="설정 및 백업">
+        <div class="view-head desk-only">
+          <div><h1>설정 · 백업</h1><p>기록을 지키는 잠금, 백업, 보관함</p></div>
+        </div>
+        <div id="backupContent"></div>
+      </section>
+    </main>
+
+    <!-- 모바일 하단 탭 -->
+    <nav class="tabbar" id="tabbar" aria-label="하단 메뉴">
+      <button class="tab-item active" data-tab="list"><svg class="ic"><use href="#i-list"/></svg><span>목록</span></button>
+      <button class="tab-item" data-tab="calendar"><svg class="ic"><use href="#i-calendar"/></svg><span>캘린더</span></button>
+      <button class="tab-item" data-tab="memories"><svg class="ic"><use href="#i-memories"/></svg><span>추억</span></button>
+      <button class="tab-item" data-tab="backup"><svg class="ic"><use href="#i-shield"/></svg><span>설정·백업</span></button>
+    </nav>
+    <button class="fab" id="fabNew" type="button" aria-label="새 일기 쓰기"><svg class="ic"><use href="#i-plus"/></svg></button>
+  </div>
+
+  <!-- ===================== 시트/모달 ===================== -->
+  <div class="modal-root" id="detailRoot" hidden>
+    <div class="modal-backdrop" data-close="detail"></div>
+    <article class="sheet detail-sheet" id="detailSheet" role="dialog" aria-modal="true" aria-label="일기 상세"></article>
+  </div>
+
+  <div class="modal-root" id="composerRoot" hidden>
+    <div class="modal-backdrop" data-close="composer"></div>
+    <article class="sheet composer-sheet" id="composerSheet" role="dialog" aria-modal="true" aria-label="일기 쓰기"></article>
+  </div>
+
+  <div class="modal-root" id="trashRoot" hidden>
+    <div class="modal-backdrop" data-close="trash"></div>
+    <article class="sheet trash-sheet" id="trashSheet" role="dialog" aria-modal="true" aria-label="휴지통"></article>
+  </div>
+
+  <!-- 전체 일기 PDF 인쇄 미리보기 시트 (window.print → PDF로 저장) -->
+  <div class="modal-root pdf-root" id="pdfRoot" hidden>
+    <div class="modal-backdrop" data-close="pdf"></div>
+    <section class="pdf-sheet" id="pdfSheet" role="dialog" aria-modal="true" aria-label="전체 일기 PDF 인쇄 미리보기">
+      <div class="pdf-toolbar">
+        <div class="pdf-tb-text">
+          <strong>PDF 인쇄 미리보기</strong>
+          <span>브라우저 인쇄 창에서 <b>대상 → PDF로 저장</b>을 고르면 전체 일기가 PDF 파일이 돼요 · A4 · 오프라인 100%</span>
+        </div>
+        <div class="pdf-tb-btns">
+          <button class="btn btn-outline btn-sm" type="button" id="pdfCloseBtn">닫기</button>
+          <button class="btn btn-primary btn-sm" type="button" id="pdfPrintBtn"><svg class="ic"><use href="#i-download"/></svg>PDF로 저장 / 인쇄</button>
+        </div>
+      </div>
+      <div class="pdf-scroll" id="pdfScroll">
+        <article class="pdf-paper" id="pdfPaper"></article>
+      </div>
+    </section>
+  </div>
+
+  <div class="modal-root confirm-root" id="confirmRoot" hidden>
+    <div class="modal-backdrop" data-close="confirm"></div>
+    <div class="confirm-box" id="confirmBox" role="alertdialog" aria-modal="true"></div>
+  </div>
+
+  <!-- ===================== 지문 잠금 화면 ===================== -->
+  <div class="lock-overlay" id="lockOverlay" hidden>
+    <div class="lock-bg" id="lockBg"></div>
+    <div class="lock-inner">
+      <div class="lock-icon"><img src="icon.svg" alt="" width="72" height="72" /></div>
+      <h2 class="lock-title">데이로그</h2>
+      <p class="lock-question" id="lockQuestion">지문으로 데이로그 열기</p>
+      <button class="lock-fp" id="lockFpBtn" type="button" aria-label="지문으로 열기">
+        <svg class="ic"><use href="#i-fingerprint"/></svg>
+      </button>
+      <p class="lock-hint" id="lockHint">기기에 등록된 지문으로 잠금을 풀어요. 생체정보는 기기 밖으로 나가지 않아요.</p>
+      <div class="lock-platform">
+        <span class="lp-chip"><b>PWA</b> WebAuthn 플랫폼 인증</span>
+        <span class="lp-chip"><b>Android APK</b> BiometricPrompt <em>예정</em></span>
+      </div>
+      <button class="lock-demo-btn" id="lockUnlockBtn" type="button">지문으로 열기 <span>시안용 해제 버튼</span></button>
+      <button class="lock-later" id="lockLaterBtn" type="button" hidden>잠금 화면 미리보기 닫기</button>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <input type="file" id="dayoneFile" accept=".json,application/json" hidden />
+  <input type="file" id="compPhotoFile" accept="image/*" hidden />
+
+  <script src="sample-data.js"></script>
+  <script src="samples/dayone-sample.js"></script>
+  <script src="app.js?v=1.0.1"></script>
+</body>
+</html>
