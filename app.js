@@ -61,7 +61,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.1.1";
+  var APP_VERSION = "1.2.1";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -389,13 +389,13 @@
     var cnt = Object.keys(weatherState.map || {}).length;
     var cityName = (WEATHER_CITIES[weatherState.city] || WEATHER_CITIES.ulsan).name;
     if (weatherState.loading) return "날씨 불러오는 중…";
-    if (weatherState.source === "kma" && cnt) return "기상청 단기·중기예보 수신 중 · " + cityName;
-    if (hasK && weatherState.status === "error") return "기상청 키 저장됨 · 지금은 불러오지 못해 직접 선택칩으로 보정해요";
-    if (hasK && cnt) return "기상청 키 저장됨 · Open-Meteo 데이터 표시 중";
-    if (hasK) return "기상청 키 저장됨 · 아직 불러오기 전";
-    if (cnt) return "Open-Meteo 대체 예보 표시 중 · 기상청 인증키를 넣으면 기상청 예보로 바뀌어요";
-    if (weatherState.status === "error") return "오프라인 · 날씨를 불러오지 못해 직접 선택칩으로 보정해요";
-    return "기상청 인증키 없음 · Open-Meteo 대체 사용";
+    if (weatherState.source === "kma" && cnt) return "기상청 예보 · " + cityName;
+    if (hasK && weatherState.status === "error") return "불러오지 못했어요 · 직접 선택으로 보정해요";
+    if (hasK && cnt) return "대체 예보 표시 중";
+    if (hasK) return "기상청 키 저장됨";
+    if (cnt) return "대체 예보 표시 중 · 기상청 키를 넣으면 기상청 예보로 바뀌어요";
+    if (weatherState.status === "error") return "오프라인 · 직접 선택으로 보정해요";
+    return "기상청 키 없음 · 대체 예보 사용";
   }
 
   /* ---------- 상태 ---------- */
@@ -423,7 +423,10 @@
     monthly: { enabled: false, lastMonthlyBackupYM: "", lastAt: "" }  // v1.1.1: 매월 1일 자동 백업
   };
   var today = todayStr();
-  var lock = { visible: false, mode: "app", busy: false, hiddenAt: null, autoPrompted: false, autoTimer: null };
+  var lock = { visible: false, mode: "app", busy: false, hiddenAt: null, autoPrompted: false, autoTimer: null, unlockedAt: 0, cooldownUntil: 0 };
+  /* v1.2.1 — 지문 두 번 인식 방지: 해제 성공 직후 1.5초 쿨다운(지문 창이 만든 hidden/visible·포커스 깜빡임으로 재잠금되는 것 차단) */
+  var LOCK_RELOCK_COOLDOWN_MS = 1500;
+  function lockInCooldown() { return Date.now() < (lock.cooldownUntil || 0); }
 
   /* ---------- 저장/불러오기: IndexedDB 메인 캐시 + localStorage(설정·초안·폴백) ----------
      v1.0.1까지 일기·휴지통·리비전을 localStorage(5MB 제한)에 저장했다.
@@ -2765,22 +2768,34 @@
     }, true);
     window.addEventListener("blur", function () { if (calSwipe.active) endSwipe(true); });
   }
-  function openDayPanel(ds) {
-    navGuardPush();
-    state.selectedDate = ds;
-    state.dayPanelOpen = true;
-    renderCalendar();
+  /* v1.2.1 — 모바일도 팝업 바텀시트 대신 캘린더(·범례) 아래 빈 공간의 인라인 미리보기로 전환.
+     날짜 셀 탭 → 선택만 바꾸고 미리보기 카드만 다시 그린다(그리드 3패널 재렌더 0 → 스와이프 버벅임 0). */
+  function showInlineDayPanel() {
     var panel = $("#dayPanel");
-    panel.classList.add("open");
-    panel.setAttribute("aria-hidden", "false");
-    var bd = $("#dayBackdrop"); if (bd) bd.hidden = false;
+    if (panel) { panel.classList.add("open"); panel.setAttribute("aria-hidden", "false"); }
+    var bd = $("#dayBackdrop"); if (bd) bd.hidden = true; // 인라인이라 배경 딤/바텀시트 없음
+  }
+  function openDayPanel(ds) {
+    if (!ds || !/^\d{4}-\d{2}-\d{2}$/.test(String(ds))) return;
+    state.selectedDate = ds;
+    state.dayPanelOpen = false; // 오버레이(모달) 아님 — 뒤로가기 가드/스와이프 닫기 대상 아님
+    syncCalendarSelection();
+    renderDayPanel();
+    /* 미리보기가 화면 아래로 벗어나면 부드럽게 끌어올려 보여준다 */
+    var panel = $("#dayPanel");
+    if (panel) {
+      try {
+        var r = panel.getBoundingClientRect();
+        var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        if (r.bottom > vh - 78) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      } catch (e) {}
+    }
   }
   function closeDayPanel() {
+    /* v1.2.1 — 인라인 미리보기는 닫지 않는다(선택한 날짜 미리보기로 항상 표시) */
     state.dayPanelOpen = false;
-    var panel = $("#dayPanel");
-    panel.classList.remove("open");
-    panel.setAttribute("aria-hidden", "true");
     var bd = $("#dayBackdrop"); if (bd) bd.hidden = true;
+    showInlineDayPanel();
   }
   function setCalMonth(ym) {
     cancelCalAnim();
@@ -2794,35 +2809,45 @@
     }
     state.dayPanelOpen = false;
     renderCalendar();
-    var panel = $("#dayPanel"); panel.classList.remove("open"); panel.setAttribute("aria-hidden", "true");
-    var bd = $("#dayBackdrop"); if (bd) bd.hidden = true;
+    showInlineDayPanel();
   }
+  /* v1.2.1 — 캘린더 아래 인라인 미리보기(선택한 날) 렌더
+     헤더: 2026년 6월 23일 (화) · 1편 + 날씨 배지 + [+ 쓰기] 작은 버튼
+     카드: 썸네일 · 시각 · 제목 · 본문 2~3줄 미리보기 · 장소/태그 → 탭하면 상세 모달 */
   function renderDayPanel() {
     var ds = state.selectedDate || today;
     var p = parts(ds);
     var list = entriesForDate(ds);
     var photos = list.reduce(function (a, e) { return a + entryPhotoCount(e); }, 0);
-    var sub = p.y + "년 · " + (list.length ? "일기 " + list.length + "편" + (photos ? " · 사진 " + photos + "장" : "") : "기록 없음");
-    var html = '<div class="dp-head"><div><div class="dp-date">' + p.m + "월 " + p.d + "일 " + WEEK[dowIdx(ds)] + '요일</div><div class="dp-sub">' + sub + '</div></div><button class="dp-close" type="button" id="dpCloseBtn" aria-label="닫기">' + icon("x") + "</button></div>";
+    var wxSnap = null;
+    for (var wi = 0; wi < list.length && !wxSnap; wi++) {
+      var ws = weatherSnapshot(list[wi].weather);
+      if (ws && (ws.label || ws.temp !== null)) wxSnap = ws;
+    }
+    var wxHead = wxSnap ? '<span class="dp-wx dp-wx-head">' + esc((wxSnap.icon || "🌤️") + " " + weatherCompactText(wxSnap)) + "</span>" : "";
+    var countTxt = list.length ? list.length + "편" : "기록 없음";
+    var html = '<div class="dp-head"><div class="dp-head-main">' +
+      '<span class="dp-date">' + p.y + "년 " + p.m + "월 " + p.d + "일 (" + WEEK[dowIdx(ds)] + ')</span>' +
+      '<span class="dp-count">· ' + esc(countTxt) + "</span>" + wxHead + "</div>" +
+      '<button class="dp-quickadd" type="button" data-new-date="' + esc(ds) + '" aria-label="이 날 일기 쓰기">' + icon("plus") + " 쓰기</button></div>";
     if (list.length) {
       html += '<div class="dp-list">' + list.map(function (e) {
         var ph = entryPhotos(e);
-        var thumb = ph.length ? photoImgHtml(ph[0], { alt: ph[0].alt }) : "";
+        var thumb = ph.length ? photoImgHtml(ph[0], { alt: ph[0].alt || "" }) : "";
         var ex = String(e.body || "").replace(/\n+/g, " ").trim();
-        var dws = weatherSnapshot(e.weather);
-        var dwx = (dws && (dws.label || dws.temp !== null)) ? '<span class="dp-wx">' + esc((dws.icon || "🌤️") + " " + weatherCompactText(dws)) + "</span>" : "";
+        var tagTxt = (e.tags || []).slice(0, 3).map(function (t) { return "#" + t; }).join(" ");
         return '<button class="dp-card' + (ph.length && ph[0].isAiIllustration ? " is-ai" : "") + '" type="button" data-entry="' + esc(e.id) + '">' + thumb + (ph.length && ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-dp">AI 삽화</span>' : "") +
           '<span class="dp-card-body"><span class="dp-card-title">' + esc(e.title || "(제목 없음)") + "</span>" +
           (ex ? '<span class="dp-card-excerpt">' + esc(ex) + "</span>" : "") +
-          '<span class="dp-card-meta">' + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + dwx + "</span></span></button>";
+          '<span class="dp-card-meta">' + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + (tagTxt ? " · " + esc(tagTxt) : "") + "</span></span></button>";
       }).join("") + "</div>";
-      html += '<button class="btn btn-soft btn-block dp-add" type="button" data-new-date="' + ds + '">' + icon("plus") + " 이 날 일기 쓰기</button>";
     } else {
-      html += '<div class="dp-empty">' + icon("calendar") + "<p>이 날의 기록이 없어요. 지금 남겨볼까요?</p>" +
-        '<button class="btn btn-primary btn-sm" type="button" data-new-date="' + ds + '">' + icon("plus") + " 이 날 일기 쓰기</button></div>";
+      html += '<div class="dp-empty"><span class="dp-empty-text">이 날 남긴 기록이 없어요</span>' +
+        '<button class="btn btn-soft btn-sm" type="button" data-new-date="' + esc(ds) + '">' + icon("plus") + " 일기 쓰기</button></div>";
     }
-    $("#dayPanelInner").innerHTML = html;
-    hydrateR2Photos($("#dayPanelInner"));
+    var inner = $("#dayPanelInner");
+    if (inner) { inner.innerHTML = html; hydrateR2Photos(inner); }
+    showInlineDayPanel();
   }
 
   /* ============================================================
@@ -3305,7 +3330,7 @@
     var freeGB = okData && d.freeGB ? d.freeGB : R2_FREE_GB;
     var stateSub, usedTxt, pctTxt, gaugeW = 0, photoTxt;
     var estMB = u.photos * 0.40; // 실패 시에만 참고로 보여 주는 로컬 추정치(사진만 · 일기 글은 R2 사용량이 아님)
-    if (v.st === "unconfigured") { stateSub = "R2 미설정 · 로컬 폴백"; usedTxt = "—"; pctTxt = "—"; photoTxt = "— · R2 미연결"; }
+    if (v.st === "unconfigured") { stateSub = "R2 미설정"; usedTxt = "—"; pctTxt = "—"; photoTxt = "— · R2 미연결"; }
     else if (v.st === "offline") { stateSub = "조회 대기 중 · 오프라인"; usedTxt = "—"; pctTxt = "—"; photoTxt = "— · 오프라인"; }
     else if (v.st === "idle") { stateSub = v.loggedIn ? "조회 대기 중" : "조회 대기 중 · 로그인 후 자동 조회"; usedTxt = "—"; pctTxt = "—"; photoTxt = "— · 로그인 후 조회"; }
     else if (v.st === "error") {
@@ -3319,7 +3344,7 @@
     } else { stateSub = "조회 중…"; usedTxt = "—"; pctTxt = "—"; photoTxt = "조회 중…"; }
     var loading = v.st === "loading";
     var btnDisabled = loading || !v.r2Ready || !v.loggedIn || !v.online;
-    var localTxt = "일기 " + u.entries + "편 · 사진 " + u.photos + "장 · 글은 별도 무료 한도";
+    var localTxt = "일기 " + u.entries + "편 · 사진 " + u.photos + "장";
     return '<div class="r2-usage-top">' +
       '<div class="r2-usage-title"><b id="r2UsageLabel">실제 R2 사용량</b><span class="r2-usage-sub" id="r2UsageSub" data-state="' + v.st + '">' + esc(stateSub) + '</span></div>' +
       '<div class="r2-usage-right"><span><b id="r2Used">' + esc(usedTxt) + '</b> / ' + freeGB + 'GB · <span id="r2Pct">' + esc(pctTxt) + '</span></span>' +
@@ -3332,6 +3357,46 @@
       '<div class="r2-bd" id="r2BdLocal">' + icon("database") + '<span><b>로컬·Firestore</b><span id="r2LocalSummary">' + esc(localTxt) + '</span></span></div>' +
       '</div>';
   }
+  /* v1.2.1 — 앱 최신 버전 새로고침: 데이터는 하나도 지우지 않고 daylog-* 캐시만 비운 뒤
+     서비스워커 업데이트(skipWaiting) + 캐시 버스팅 새로고침으로 최신 웹 버전을 바로 불러온다.
+     (localStorage·IndexedDB·Firebase 로그인·기상청/Gemini/R2 설정 키 전부 보존) */
+  function refreshAppToLatest() {
+    toast("최신 버전을 불러오고 있어요", { icon: "rotate" });
+    var done = function () {
+      setTimeout(function () {
+        try {
+          var url = new URL(location.href);
+          url.searchParams.set("_r", String(Date.now()));
+          location.replace(url.toString());
+        } catch (e) { try { location.reload(); } catch (e2) {} }
+      }, 420);
+    };
+    var p1 = Promise.resolve();
+    try {
+      if (window.caches && typeof window.caches.keys === "function") {
+        p1 = window.caches.keys().then(function (keys) {
+          return Promise.all((keys || []).filter(function (k) { return /^daylog-/.test(String(k)); }).map(function (k) {
+            return window.caches.delete(k).catch(function () { return false; });
+          }));
+        }).catch(function () {});
+      }
+    } catch (e) {}
+    var p2 = Promise.resolve();
+    try {
+      if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === "function") {
+        p2 = navigator.serviceWorker.getRegistrations().then(function (regs) {
+          return Promise.all((regs || []).map(function (reg) {
+            return Promise.resolve()
+              .then(function () { return reg.update && reg.update(); })
+              .catch(function () {})
+              .then(function () { try { if (reg.waiting && reg.waiting.postMessage) reg.waiting.postMessage({ type: "SKIP_WAITING" }); } catch (e) {} });
+          }));
+        }).catch(function () {});
+      }
+    } catch (e) {}
+    Promise.all([p1, p2]).then(done, done);
+  }
+
   function renderBackup() {
     var cont = $("#backupContent");
     var u = usageStats();
@@ -3343,9 +3408,9 @@
     var themeVal = THEME_VALUES.indexOf(state.prefs.theme) >= 0 ? state.prefs.theme : "auto";
     var fsVal = normFontScale(state.fontScale || 100);
     var screenCard =
-      '<div class="section-title"><h2>화면</h2><p>테마와 글자 크기를 내 눈에 맞게 바꿔요</p></div>' +
+      '<div class="section-title"><h2>화면</h2><p>테마와 글자 크기</p></div>' +
       '<div class="card bcard" id="screenCard">' +
-      '<div class="screen-row"><div class="sr-text"><b>화면 테마</b><span>‘시스템 자동’은 폰의 주간·야간 모드가 바뀌면 앱 테마와 상태바도 바로 따라가요.</span></div>' +
+      '<div class="screen-row"><div class="sr-text"><b>화면 테마</b><span>‘시스템 자동’은 폰의 주간·야간 모드를 따라가요</span></div>' +
       '<div class="seg mini" id="themeSeg" role="group" aria-label="화면 테마">' +
       '<button type="button" data-theme-set="auto"' + (themeVal === "auto" ? ' class="on"' : "") + '>시스템 자동</button>' +
       '<button type="button" data-theme-set="light"' + (themeVal === "light" ? ' class="on"' : "") + '>라이트</button>' +
@@ -3363,15 +3428,15 @@
 
     /* ---- 계정 · 동기화 (Firebase 실연동) ---- */
     var accountCard =
-      '<div class="section-title"><h2>계정 · 동기화</h2><p>하루투두 계정으로 로그인해 내 일기장을 Firebase에 보관해요</p></div>' +
+      '<div class="section-title"><h2>계정 · 동기화</h2><p>하루투두 계정으로 로그인</p></div>' +
       '<div class="card bcard" id="accountWrap"><div id="accountCard">' + buildAccountCardHtml() + '</div></div>';
 
     /* ---- 생체인증 잠금 ---- */
     var lockCard =
-      '<div class="section-title"><h2>잠금</h2><p>앱을 열 때 나만 볼 수 있게</p></div>' +
+      '<div class="section-title"><h2>잠금</h2><p>앱을 열 때 지문으로 잠그기</p></div>' +
       '<div class="card bcard" id="lockCard">' +
       '<div class="lock-row"><div class="bcard-ic"><svg class="ic"><use href="#i-fingerprint"/></svg></div>' +
-      '<div class="lr-text"><b>생체인증(지문) 잠금</b><span>앱을 열 때 지문·얼굴로 잠금을 풀어요. 생체정보는 기기 밖으로 나가지 않아요.</span></div>' +
+      '<div class="lr-text"><b>생체인증(지문) 잠금</b><span>앱을 열 때 지문·얼굴로 열어요</span></div>' +
       '<label class="switch"><input type="checkbox" id="bioToggle" aria-label="생체인증 지문 잠금"' + (lk.biometric ? " checked" : "") + '><span class="track"></span></label></div>' +
       '<div class="lock-options">' +
       '<div class="lock-opt-row"><span class="lo-label">다시 잠그는 시점</span>' +
@@ -3388,7 +3453,7 @@
 
     /* ---- 백업 상태 ---- */
     var backupCard =
-      '<div class="section-title"><h2>백업 &amp; 이사</h2><p>기록을 안전하게 꺼내고 옮겨요</p></div>' +
+      '<div class="section-title"><h2>백업 &amp; 이사</h2><p>백업 · 이사 · 내보내기</p></div>' +
       '<div class="card bcard" id="backupCard">' +
       '<div class="bcard-head"><div class="bcard-ic ok"><svg class="ic"><use href="#i-shield"/></svg></div>' +
       '<div class="bcard-titles"><h3>백업 상태 <span class="chip chip-ok">' + icon("check") + (state.prefs.autoBackup ? "자동 백업 켜짐" : "자동 백업 꺼짐") + "</span></h3>" +
@@ -3396,19 +3461,16 @@
       '<div class="bcard-body">' +
       '<div class="bk-stats">' +
       '<div class="bk-stat"><div class="bs-val">' + u.entries + "<small>편</small></div><div class=\"bs-lab\">일기</div></div>" +
-      '<div class="bk-stat"><div class="bs-val">' + u.photos + "<small>장</small></div><div class=\"bs-lab\">사진 (WebP 2벌)</div></div>" +
-      '<div class="bk-stat"><div class="bs-val">' + u.zipMB.toFixed(1) + "<small>MB</small></div><div class=\"bs-lab\">ZIP 예상 크기</div></div>" +
+      '<div class="bk-stat"><div class="bs-val">' + u.photos + "<small>장</small></div><div class=\"bs-lab\">사진</div></div>" +
+      '<div class="bk-stat"><div class="bs-val">' + u.zipMB.toFixed(1) + "<small>MB</small></div><div class=\"bs-lab\">예상 ZIP</div></div>" +
       "</div>" +
       '<div class="bk-bar"><i id="bkBar" style="width:100%"></i></div>' +
-      '<div class="bk-foot"><span>매일 밤 3시 · Wi-Fi에서만 · 원본은 그대로 보관</span><span id="bkState">최신 상태</span></div>' +
+      '<div class="bk-foot"><span>매일 밤 3시 · Wi-Fi에서만</span><span id="bkState">최신 상태</span></div>' +
       '<div class="bk-actions"><button class="btn btn-primary btn-sm" type="button" id="backupNowBtn"><svg class="ic"><use href="#i-cloud"/></svg>지금 백업</button>' +
       '<button class="btn btn-outline btn-sm" type="button" id="verifyBackupBtn"><svg class="ic"><use href="#i-check"/></svg>무결성 검사</button></div>' +
       '<div class="monthly-row" id="monthlyRow">' +
       '<div class="mr-text"><b>매월 1일 자동 백업 <span class="chip ' + (state.monthly.enabled ? "chip-ok" : "chip-line") + '" id="monthlyChip">' + (state.monthly.enabled ? "켜짐" : "꺼짐") + "</span></b>" +
-      "<span>" + (nativeBackupAvailable()
-        ? "매달 처음 앱을 열 때 일기 전체를 <b>" + NATIVE_BACKUP_DIR + "/</b>에 <b>daylog-latest-backup.json</b> + <b>daylog-latest-backup.pdf</b>로 <b>항상 최신 1벌 덮어쓰기</b> 자동 저장해요 · 같은 달 중복 없음 · 빈 일기장이면 생략"
-        : "매달 처음 앱을 열 때 일기 전체를 <b>daylog-latest-backup.json</b>으로 다운로드 폴더에 자동 저장해요 · 같은 달 중복 없음 · 빈 일기장이면 생략") +
-      (state.monthly.lastMonthlyBackupYM ? " · 최근 자동 백업 " + esc(state.monthly.lastMonthlyBackupYM) : " · 아직 자동 백업 기록 없음") + "</span></div>" +
+      "<span>" + "JSON · PDF 백업" + (state.monthly.lastMonthlyBackupYM ? " · 최근 " + esc(state.monthly.lastMonthlyBackupYM) : "") + "</span></div>" +
       '<label class="switch"><input type="checkbox" id="monthlyBackupToggle" aria-label="매월 1일 자동 백업"' + (state.monthly.enabled ? " checked" : "") + '><span class="track"></span></label>' +
       "</div>" +
       (nativeBackupAvailable()
@@ -3420,29 +3482,28 @@
     var importCard =
       '<div class="card bcard" id="importCard">' +
       '<div class="bcard-head"><div class="bcard-ic warn"><svg class="ic"><use href="#i-upload"/></svg></div>' +
-      '<div class="bcard-titles"><h3>Day One 이사 마법사 <span class="chip chip-accent">.json 실제 인식</span></h3>' +
-      "<p>Day One JSON 백업 파일을 골라 내용을 먼저 확인한 뒤, 무손실로 병합해요.</p></div></div>" +
+      '<div class="bcard-titles"><h3>Day One 이사 마법사</h3>' +
+      "<p>Day One JSON 파일을 골라 확인한 뒤 가져와요</p></div></div>" +
       '<div class="bcard-body">' +
       '<button class="import-drop" type="button" id="importDropBtn"><span class="id-ic">' + icon("upload") + '</span>' +
-      '<span class="id-text"><b>Day One JSON 파일 고르기</b><span>entries[] · uuid · creationDate · text · tags · location · weather · photos[]</span></span>' +
+      '<span class="id-text"><b>Day One JSON 파일 고르기</b><span>JSON 파일 선택</span></span>' +
       '<span class="id-arrow">' + icon("chev-right") + "</span></button>" +
-      '<div class="import-alt"><button class="btn btn-soft btn-sm" type="button" id="importSampleBtn">' + icon("sparkles") + '샘플 파일로 시험해보기</button>' +
-      '<button class="btn btn-ghost btn-sm" type="button" id="importResetBtn"' + (state.importWizard.stage === "idle" ? " hidden" : "") + '>' + icon("x") + "지우기</button></div>" +
+      '<div class="import-alt"><button class="btn btn-ghost btn-sm" type="button" id="importResetBtn"' + (state.importWizard.stage === "idle" ? " hidden" : "") + '>' + icon("x") + "지우기</button></div>" +
       '<div id="importArea"></div>' +
-      '<div class="io-safe-note">' + icon("check") + "<span>원본 파일은 수정하지 않아요 · 지금은 시안이라 이 브라우저 안에서만 병합되고 실제 Firebase에는 0건 기록돼요.</span></div>" +
+      '<div class="io-safe-note">' + icon("check") + "<span>원본 파일은 그대로 두고 내 일기장에만 합쳐요</span></div>" +
       "</div></div>";
     renderImportArea(false);
 
     /* ---- 내보내기 ---- */
     var fmt = state.selectedExportFmt;
-    var exportHintTxt = fmt === "json" ? "일기·메타데이터 전체를 JSON으로 저장해요. 내보내기 파일은 SHA-256으로 무결성을 확인해요."
-      : fmt === "zip" ? "일기 JSON + 사진 원본(WebP 2벌)을 ZIP 하나로 묶어요. 내보내기 파일은 SHA-256으로 무결성을 확인해요."
-      : fmt === "md" ? "일기 전체를 Markdown 문서로 저장해요. 다른 앱으로 옮기기 좋아요."
-      : "전체 일기를 저널 레이아웃의 인쇄 미리보기로 열어요. 표지·월별 구분·날짜·요일·날씨·위치·태그·사진·본문을 담고, 브라우저 인쇄 창에서 ‘대상 → PDF로 저장’을 고르면 PDF 파일이 돼요 (외부 CDN 없이 오프라인 100%).";
+    var exportHintTxt = fmt === "json" ? "일기 전체를 JSON 파일로 저장해요."
+      : fmt === "zip" ? "일기와 사진을 ZIP 하나로 묶어요."
+      : fmt === "md" ? "일기 전체를 Markdown 문서로 저장해요."
+      : "인쇄 미리보기를 열어요 · 인쇄 창에서 ‘PDF로 저장’을 고르세요.";
     var exportCard =
       '<div class="card bcard" id="exportCard">' +
       '<div class="bcard-head"><div class="bcard-ic"><svg class="ic"><use href="#i-download"/></svg></div>' +
-      '<div class="bcard-titles"><h3>내보내기</h3><p>DayLog 일기를 JSON · ZIP(사진 포함) · Markdown · PDF로 꺼내요.</p></div></div>' +
+      '<div class="bcard-titles"><h3>내보내기</h3><p>JSON · ZIP · Markdown · PDF</p></div></div>' +
       '<div class="bcard-body"><div class="export-row">' +
       '<div class="seg mini" id="exportSeg" role="group" aria-label="내보내기 형식">' +
       '<button type="button" data-fmt="json"' + (fmt === "json" ? ' class="on"' : "") + '>JSON</button>' +
@@ -3464,14 +3525,14 @@
     var weatherCard =
       '<div class="card bcard" id="weatherCard">' +
       '<div class="bcard-head"><div class="bcard-ic warn"><svg class="ic"><use href="#i-sun"/></svg></div>' +
-      '<div class="bcard-titles"><h3>날씨 · 기상청 연동 <span class="chip chip-line">기상청 API</span></h3>' +
+      '<div class="bcard-titles"><h3>날씨 · 기상청 연동</h3>' +
       '<p id="wxStatusText">' + esc(weatherStatusText()) + '</p></div></div>' +
       '<div class="bcard-body">' +
       '<div class="wx-now" id="wxNowText">' + weatherTodaySummaryHtml() + '</div>' +
       '<div class="comp-meta-grid" style="gap:8px">' +
       '<div class="comp-field"><svg class="ic"><use href="#i-pin"/></svg><label for="weatherCitySelect">지역</label><select id="weatherCitySelect" aria-label="날씨 지역">' + cityOpts + "</select></div>" +
       '</div>' +
-      '<div class="wx-key-row"><input type="password" id="kmaKeyInp" value="" placeholder="' + (hasKey ? "인증키 저장됨 · 바꾸려면 새 키를 입력" : "data.go.kr 기상청 인증키 (단기·중기예보)") + '" autocomplete="off" aria-label="기상청 인증키"><button class="btn btn-primary btn-sm" type="button" id="kmaKeySaveBtn">저장</button>' +
+      '<div class="wx-key-row"><input type="password" id="kmaKeyInp" value="" placeholder="' + (hasKey ? "인증키 저장됨 · 바꾸려면 새 키" : "기상청 인증키 (data.go.kr)") + '" autocomplete="off" aria-label="기상청 인증키"><button class="btn btn-primary btn-sm" type="button" id="kmaKeySaveBtn">저장</button>' +
       (hasKey ? '<button class="btn btn-outline btn-sm" type="button" id="kmaKeyClearBtn">키 지우기</button>' : "") +
       '<button class="btn btn-soft btn-sm" type="button" id="weatherRefreshBtn">' + icon("rotate") + "지금 불러오기</button></div>" +
       "</div></div>";
@@ -3481,10 +3542,10 @@
     var aiCard =
       '<div class="card bcard" id="aiCard">' +
       '<div class="bcard-head"><div class="bcard-ic ai"><svg class="ic"><use href="#i-sparkles"/></svg></div>' +
-      '<div class="bcard-titles"><h3>AI 삽화 <span class="chip chip-line">Google Gemini</span></h3>' +
-      '<p id="aiKeyStatus">' + (hasGKey ? "Gemini API 키 저장됨 · 사진 없는 일기에만 ‘🎨 AI 삽화 만들기’ 버튼이 보여요" : "Gemini API 키 미설정 · 사진 없는 일기의 ‘🎨 AI 삽화 만들기’에서 키를 넣으면 켜져요") + '</p></div></div>' +
+      '<div class="bcard-titles"><h3>AI 삽화</h3>' +
+      '<p id="aiKeyStatus">' + (hasGKey ? "Gemini API 키 저장됨" : "Gemini API 키를 넣으면 켜져요") + '</p></div></div>' +
       '<div class="bcard-body">' +
-      '<div class="wx-key-row"><input type="password" id="geminiKeyInp" value="" placeholder="' + (hasGKey ? "API 키 저장됨 · 바꾸려면 새 키를 입력" : "Google AI Studio Gemini API 키 (AIza…)") + '" autocomplete="off" spellcheck="false" aria-label="Gemini API 키"><button class="btn btn-primary btn-sm" type="button" id="geminiKeySaveBtn">저장</button>' +
+      '<div class="wx-key-row"><input type="password" id="geminiKeyInp" value="" placeholder="' + (hasGKey ? "API 키 저장됨 · 바꾸려면 새 키" : "Gemini API 키 (AIza…)") + '" autocomplete="off" spellcheck="false" aria-label="Gemini API 키"><button class="btn btn-primary btn-sm" type="button" id="geminiKeySaveBtn">저장</button>' +
       (hasGKey ? '<button class="btn btn-outline btn-sm" type="button" id="geminiKeyClearBtn">키 지우기</button>' : "") +
       '</div>' +
       '</div></div>';
@@ -3493,17 +3554,17 @@
     var r2Url = (window.DayLogR2 && window.DayLogR2.getWorkerUrl()) || "";
     var r2Ready = !!(window.DayLogR2 && window.DayLogR2.isConfigured());
     var r2Card =
-      '<div class="section-title"><h2>저장소</h2><p>사진은 R2 · 글은 Firestore · 로컬은 IndexedDB</p></div>' +
+      '<div class="section-title"><h2>저장소</h2><p>사진 보관함과 글 보관</p></div>' +
       '<div class="card bcard" id="storageCard">' +
       '<div class="r2-head"><div class="r2-logo"><svg class="ic"><use href="#i-cloud"/></svg></div>' +
-      '<div style="flex:1;min-width:0"><div class="r2-title">Cloudflare R2 Standard</div><div class="r2-sub">사진 보관함 · <b>10GB 무료 · 전송료 0원</b></div></div>' +
-      '<span class="chip ' + (r2Ready ? "chip-ok" : "chip-warn") + '">' + (r2Ready ? "연결 설정됨" : "로컬 폴백 · 미설정") + '</span></div>' +
-      '<div class="r2-chips"><span class="chip chip-line">10GB 무료</span><span class="chip chip-line">전송료 $0 (egress 0)</span><span class="chip chip-line">WebP 2벌 · 400px / 1600px</span><span class="chip chip-line">비공개 버킷</span></div>' +
+      '<div style="flex:1;min-width:0"><div class="r2-title">Cloudflare R2 Standard</div><div class="r2-sub">사진 보관함 · <b>10GB 무료</b></div></div>' +
+      '<span class="chip ' + (r2Ready ? "chip-ok" : "chip-warn") + '">' + (r2Ready ? "연결됨" : "미설정") + '</span></div>' +
+      '<div class="r2-chips"><span class="chip chip-line">10GB 무료</span><span class="chip chip-line">전송료 0원</span><span class="chip chip-line">비공개 버킷</span></div>' +
       '<div class="r2-usage" id="r2Usage">' + r2UsageInnerHtml() + "</div>" +
       '<div class="r2-rows">' +
-      '<div class="r2-row">' + icon("database") + '<div><b>글 · 메타데이터 — Firestore (서울 리전)</b><span id="storageModeText">' + esc(firestoreStorageText()) + "</span></div></div>" +
-      '<div class="r2-row">' + icon("image") + "<div><b>사진 — Cloudflare R2 · WebP 2벌 압축</b><span>사진을 고르면 브라우저에서 <b>400px 썸네일</b>과 <b>1600px 본문</b>용 WebP를 만들어 2벌로 저장해요.</span></div></div>" +
-      '<div class="r2-row">' + icon("key") + "<div><b>보안 원칙 — 프런트엔드에 R2 키를 넣지 않아요</b><span>R2 API 키는 Cloudflare Worker에만 보관해요. 앱은 로그인한 사용자임을 확인받은 뒤 <code>짧게 만료되는 임시 서명 URL</code>(예: 5분)을 발급받아 업로드·조회만 해요. 버킷은 비공개라 서명 URL 없이는 접근할 수 없어요.</span></div></div>" +
+      '<div class="r2-row">' + icon("database") + '<div><b>글 — Firestore</b><span id="storageModeText">' + esc(firestoreStorageText()) + "</span></div></div>" +
+      '<div class="r2-row">' + icon("image") + "<div><b>사진 — Cloudflare R2</b><span>고른 사진은 자동으로 줄여서 보관해요</span></div></div>" +
+      '<div class="r2-row">' + icon("key") + "<div><b>비공개 사진 보관함</b><span>열쇠는 Worker에만 있어요 · 잠깐 열리는 주소로만 주고받아요</span></div></div>" +
       "</div>" +
       '<div class="r2-config" id="r2Config">' +
       '<div class="r2-config-row"><label for="r2WorkerUrl">R2 Worker URL</label>' +
@@ -3513,38 +3574,38 @@
       (r2Url ? '<button class="btn btn-ghost btn-xs" type="button" id="r2ClearBtn">해제</button>' : "") + '</div></div>' +
       '<div class="r2-conn" id="r2ConnStatus">' + esc(r2ConnText()) + '</div>' +
       "</div>" +
-      '<div class="r2-slot"><span class="rs-l"><i></i> ' + (r2Ready ? "R2 Worker 연결 설정됨 · 사진은 비공개 R2로 업로드" : "R2 버킷 연결 슬롯 · URL 입력 전 (로컬 IndexedDB 폴백)") + '</span><button class="btn btn-outline btn-xs" type="button" id="r2SlotBtn">연결 방법 보기</button></div>' +
+      '<div class="r2-slot"><span class="rs-l"><i></i> ' + (r2Ready ? "R2 연결됨 · 사진은 R2에 보관" : "R2 미연결 · 사진은 이 기기에 보관") + '</span><button class="btn btn-outline btn-xs" type="button" id="r2SlotBtn">연결 방법 보기</button></div>' +
       "</div>";
 
     /* ---- 데이터 보호 안전장치 ---- */
     var safetyCard =
-      '<div class="section-title"><h2>데이터 보호 안전장치</h2><p>한 번의 실수로도 기록을 잃지 않게</p></div>' +
+      '<div class="section-title"><h2>데이터 보호 안전장치</h2><p>실수해도 기록은 안전하게</p></div>' +
       '<div class="safety-list">' +
-      '<div class="card safety-card"><div class="sc-ic">' + icon("timer") + '</div><div class="sc-main"><h4>자동 임시저장 <span class="chip chip-ok">켜짐</span></h4><p>작성 중 <b>2초마다</b> 초안을 기기에 보관해요. 앱이 꺼져도 이어서 쓸 수 있어요.</p></div></div>' +
-      '<div class="card safety-card"><div class="sc-ic">' + icon("trash") + '</div><div class="sc-main"><h4>휴지통 · 30일 보관</h4><p>삭제한 일기는 30일 동안 보관된 뒤에만 영구 삭제돼요. 삭제는 2단계 확인을 거쳐요.</p>' +
+      '<div class="card safety-card"><div class="sc-ic">' + icon("timer") + '</div><div class="sc-main"><h4>자동 임시저장 <span class="chip chip-ok">켜짐</span></h4><p>작성 중 <b>2초마다</b> 자동 저장돼요</p></div></div>' +
+      '<div class="card safety-card"><div class="sc-ic">' + icon("trash") + '</div><div class="sc-main"><h4>휴지통 · 30일 보관</h4><p>삭제한 일기는 30일 동안 보관돼요</p>' +
       '<div class="sc-foot"><button class="btn btn-soft btn-xs" type="button" id="openTrashBtn">' + icon("trash") + "휴지통 (" + trashCount + ")</button></div></div></div>" +
-      '<div class="card safety-card"><div class="sc-ic">' + icon("history") + '</div><div class="sc-main"><h4>덮어쓰기 방지 · 리비전</h4><p>수정하기 전 버전을 스냅샷(최대 20건)으로 보관하고, 원격이 더 최신이면 덮어쓰지 않고 충돌 리비전으로 보관해요.</p>' +
+      '<div class="card safety-card"><div class="sc-ic">' + icon("history") + '</div><div class="sc-main"><h4>덮어쓰기 방지</h4><p>수정 전 버전을 20개까지 보관해요</p>' +
       '<div class="sc-foot"><span class="chip chip-line">보관된 이전 버전 ' + revCount + "개</span></div></div></div>" +
       '<div class="card safety-card"><div class="sc-ic">' + icon("shield") + '</div><div class="sc-main"><h4>일기장 쓰기 · 삭제 가드</h4>' +
       '<ul class="checklist">' +
-      '<li><span class="cl-check">' + icon("check") + "</span>IndexedDB 로컬 캐시 · 오프라인에서도 즉시 열기</li>" +
-      '<li><span class="cl-check">' + icon("check") + "</span>비어 있는 로컬 상태로 원격을 덮어쓰거나 지우지 않아요</li>" +
-      '<li><span class="cl-check">' + icon("check") + "</span>모든 원격 쓰기는 setDoc merge + rev/updatedAt 비교</li>" +
-      '<li><span class="cl-check">' + icon("check") + "</span>삭제는 2단계 확인 후 휴지통(deletedAt·30일), 영구 삭제만 deleteDoc</li>" +
-      '<li><span class="cl-check">' + icon("check") + "</span>내보내기 파일은 SHA-256으로 무결성을 검증해요</li>" +
-      '<li><span class="cl-check">' + icon("check") + "</span>가져오기는 uuid 중복을 건너뛰고 기존 일기를 그대로 보존해요</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>오프라인에서도 바로 열려요</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>빈 데이터로 다른 기기를 지우지 않아요</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>삭제는 2단계 확인 후 휴지통으로</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>내보낸 파일은 무결성 검사로 확인해요</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>가져올 때 중복은 건너뛰어요</li>" +
       "</ul></div></div>" +
       "</div>";
 
     var footer =
-      '<div class="backup-footer"><b>데이로그 v' + APP_VERSION + '</b> · ' + (isRealScope() ? "실제 내 일기장 모드 · Firebase 실연동" : "샘플 모드 · 정적 PWA") + '<br>' +
+      '<div class="backup-footer"><b>현재 v' + APP_VERSION + '</b> · ' + (isRealScope() ? "실제 내 일기장 모드" : "샘플 모드") + '<br>' +
       (isRealScope()
-        ? "일기 " + u.entries + "편은 Firestore(harutodo-bf5c7)와 동기화하고, 원본·캐시는 이 기기의 IndexedDB에 보관돼요."
-        : "샘플 데이터는 이 기기의 브라우저(IndexedDB)에만 저장돼요 · 외부 전송 없음 · 샘플은 Firebase로 절대 올라가지 않아요") +
-      '<div class="bf-btns">' + (isRealScope() ? "" : '<button class="btn btn-ghost btn-xs" type="button" id="resetSampleBtn">' + icon("rotate") + "샘플 데이터 초기화</button>") + '</div></div>';
+        ? "일기 " + u.entries + "편은 동기화되고 이 기기에도 보관돼요"
+        : "샘플 데이터는 이 기기에만 저장돼요") +
+      '<div class="bf-btns"><button class="btn btn-soft btn-xs" type="button" id="appRefreshBtn" aria-label="앱 최신 버전 새로고침">' + icon("rotate") + "앱 최신 버전 새로고침</button>" +
+      (isRealScope() ? "" : '<button class="btn btn-ghost btn-xs" type="button" id="resetSampleBtn">' + icon("rotate") + "샘플 데이터 초기화</button>") + '</div></div>';
 
     cont.innerHTML =
-      '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2><p>계정, 잠금, 백업, 저장소, 안전장치를 한곳에서</p></div><span class="bh-ver">v' + APP_VERSION + " · " + (isRealScope() ? "실제 일기장" : "샘플 모드") + '</span></div>' +
+      '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2><p>계정 · 잠금 · 백업 · 저장소 한곳에서</p></div><span class="bh-ver">v' + APP_VERSION + " · " + (isRealScope() ? "실제 일기장" : "샘플 모드") + '</span></div>' +
       '<div class="backup-layout"><div class="backup-col">' + screenCard + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + aiCard + "</div>" +
       '<div class="backup-col">' + r2Card + safetyCard + footer + "</div></div>";
 
@@ -3555,21 +3616,21 @@
   /* ---------- 계정 · 동기화 카드 ---------- */
   function cloudStatusText() {
     if (cloud.user) {
-      if (cloud.status === "syncing") return "동기화 중… · haru_users/" + cloud.user.uid + "/daylog_entries";
+      if (cloud.status === "syncing") return "동기화 중…";
       if (cloud.status === "error") return "동기화 오류 · " + (cloud.error || "잠시 후 다시 시도해 주세요");
       if (cloud.status === "signed-out") return "로그아웃 중…";
       var when = cloud.lastSyncAt ? fmtStamp(new Date(cloud.lastSyncAt).toISOString()) : "아직 없음";
-      return "동기화됨 · 마지막 " + when + " · 실제 내 일기장 모드";
+      return "동기화됨 · 마지막 " + when;
     }
     if (cloud.status === "signing-in") return "로그인 중…";
-    if (cloud.status === "syncing") return "로그인 완료 · 실제 내 일기장을 불러오는 중…";
-    if (cloud.status === "sdk-unavailable") return "오프라인 · Firebase SDK를 불러오지 못해 샘플 모드로 동작 중이에요";
+    if (cloud.status === "syncing") return "내 일기장을 불러오는 중…";
+    if (cloud.status === "sdk-unavailable") return "오프라인 · 샘플 모드로 동작 중이에요";
     if (cloud.error) return "로그인 오류 · " + cloud.error;
-    return "샘플 모드 · 로그인하면 실제 내 일기장으로 전환돼요";
+    return "로그인하면 내 일기장과 동기화돼요";
   }
   function firestoreStorageText() {
-    if (cloud.user) return "haru_users/" + cloud.user.uid + "/daylog_entries · 일기 " + state.entries.length + "편 · 휴지통 " + state.trash.length + "편 · Firestore와 동기화";
-    return "로그인 전에는 이 기기(IndexedDB)에만 보관 · 샘플 업로드 0건 · 일기 " + state.entries.length + "편";
+    if (cloud.user) return "일기 " + state.entries.length + "편 · 휴지통 " + state.trash.length + "편 · 동기화됨";
+    return "이 기기에만 보관 · 일기 " + state.entries.length + "편";
   }
   function buildAccountCardHtml() {
     if (cloud.user) {
@@ -3596,7 +3657,7 @@
       '<button class="btn btn-outline btn-sm" type="button" id="fbSignUpBtn">계정 만들기</button>' +
       '<button class="btn btn-soft btn-sm" type="button" id="fbGoogleBtn">Google로 로그인</button></div>' +
       (cloud.error ? '<div class="acct-err" id="fbAuthError" role="status">' + esc(cloud.error) + '</div>' : '') +
-      '<div class="io-safe-note">' + icon("lock") + '<span>하루투두와 <b>같은 Firebase 프로젝트(harutodo-bf5c7)</b> 계정이에요. 로그인 전에는 이 기기의 <b>샘플 모드(18편)</b>로만 보이고, 샘플 일기는 Firebase로 <b>절대 올라가지 않아요</b>. 로그인하면 <b>실제 내 일기장 모드</b>로 바뀌어요.</span></div>' +
+      '<div class="io-safe-note">' + icon("lock") + '<span>하루투두와 같은 계정이에요. 로그인 전에는 샘플로만 보이고, 샘플은 올라가지 않아요.</span></div>' +
       '</div></div>';
   }
   function refreshAccountUI() {
@@ -3615,15 +3676,15 @@
   /* ---------- Cloudflare R2 Worker 연결 상태 ---------- */
   function r2ConnText() {
     var r2 = window.DayLogR2;
-    if (!r2) return "r2-client.js를 불러오지 못했어요 · 로컬(IndexedDB) 폴백으로 동작해요.";
+    if (!r2) return "사진 보관함을 불러오지 못했어요 · 이 기기에만 보관해요";
     var url = r2.getWorkerUrl();
-    if (!url) return "R2 Worker URL 미설정 · 사진은 이 기기(IndexedDB)에만 안전하게 보관돼요(로컬 폴백).";
-    if (!r2.validWorkerUrl(url)) return "Worker URL 형식이 올바르지 않아요 · https://…workers.dev 주소를 넣어 주세요.";
-    if (cloud.r2Status === "testing") return "Worker 상태를 확인하는 중…";
-    if (cloud.r2Status === "ok") return "연결됨 · " + (cloud.r2Info || "Worker 응답 정상") + " · 서명 URL 5분 만료";
-    if (cloud.r2Status === "error") return "연결 실패 · " + (cloud.r2Error || "Worker 응답 없음");
-    if (!cloud.user) return "URL 저장됨 · 로그인 후 [연결 테스트]를 누르면 Worker 상태를 확인해요(Worker가 Firebase ID 토큰을 검증).";
-    return "URL 저장됨 · [연결 테스트]로 Worker 연결을 확인해 보세요.";
+    if (!url) return "URL 미설정 · 사진은 이 기기에만 보관해요";
+    if (!r2.validWorkerUrl(url)) return "주소 형식이 올바르지 않아요 (https://…workers.dev)";
+    if (cloud.r2Status === "testing") return "확인하는 중…";
+    if (cloud.r2Status === "ok") return "연결됨 · " + (cloud.r2Info || "정상");
+    if (cloud.r2Status === "error") return "연결 실패 · " + (cloud.r2Error || "응답 없음");
+    if (!cloud.user) return "저장됨 · 로그인 후 [연결 테스트]로 확인해요";
+    return "저장됨 · [연결 테스트]로 확인해 보세요";
   }
   function r2TestConnection() {
     var r2 = window.DayLogR2;
@@ -3823,7 +3884,7 @@
   }
   function weatherTodaySummaryHtml() {
     var w = weatherForDate(today);
-    if (!w) return '<span class="wx-now-empty">오늘(' + esc(fmtDateShort(today)) + ') 날씨 데이터가 아직 없어요 · ‘지금 불러오기’를 눌러보세요</span>';
+    if (!w) return '<span class="wx-now-empty">오늘 날씨를 아직 불러오지 않았어요</span>';
     return '<span class="wx-now-label">오늘 · ' + esc(fmtDateShort(today)) + '</span>' +
       '<span class="wx-now-badge"><b>' + esc(w.icon) + '</b> ' + esc(weatherCompactText(w)) + '</span>' +
       '<span class="wx-now-src">' + esc(weatherSourceLabel(w.source)) + (w.min !== null && w.max !== null ? " · 최저 " + w.min + "° / 최고 " + w.max + "°" : "") + '</span>';
@@ -4464,7 +4525,11 @@
        부드럽게 위로 스크롤(이미 여유 있으면 절대 아래로 끌어내리지 않음)
        ③ autoGrow 시 이전 scrollTop을 복원해 입력 중 튕김·역스크롤 차단
      ============================================================ */
-  var COMP_CARET_CUSHION = 130;
+  /* v1.2.1 — 커서 여유 130px → 84px. 사용자 스크린샷 실측(글자 115% · 키보드 298px):
+     커서 줄 바닥 아래 구분선 25px + '위치' 칸 44px = 73px + 여유 약 9px = 82px 가 키보드 위에 걸려야
+     '위치' 칸이 잘리지 않고 키보드 바로 위에 온전히 놓이며 앞 문단 9~10줄이 시원하게 보인다
+     (48px 로 줄이면 '위치' 칸 윗부분만 걸려 잘린다). 이전 130px + max(160px,35vh) 는 글을 천장까지 올렸다. */
+  var COMP_CARET_CUSHION = 84;
   var compKb = { baseline: 0, baselineW: 0, open: false, vh: 0, vt: 0, kb: 0, syncRaf: 0, cushionTimer: 0, openTimer: 0 };
   function compVV() { return window.visualViewport || null; }
   function compVpHeight() {
@@ -5823,20 +5888,24 @@
     if (!state.prefs.lock.biometric) return;
     if (!lock.visible) return;
     if (lock.busy) return;
+    if (bio.pending) return; // v1.2.1 — 이미 지문 창이 떠 있으면 중복 호출 금지
     if (!nativeBiometricAvailable()) return;
     if (document.hidden) return; // 백그라운드에서는 복귀(visibilitychange) 시 호출
     lock.autoPrompted = true;
     clearLockAutoPrompt();
     lock.autoTimer = setTimeout(function () {
       lock.autoTimer = null;
-      if (!lock.visible || lock.busy || document.hidden) return;
+      if (!lock.visible || lock.busy || bio.pending || document.hidden) return;
       attemptUnlock("auto");
     }, 120);
   }
   function showLock(opts) {
     opts = opts || {};
     clearLockAutoPrompt();
-    lock.visible = true; lock.mode = opts.preview ? "preview" : "app"; lock.busy = false; lock.autoPrompted = false;
+    /* v1.2.1 — 지문 창이 이미 떠 있는 중( bio.pending )이면 같은 잠금 세션의 인증 시도로 보고
+       autoPrompted·busy 를 그대로 유지해 두 번째 BiometricPrompt 호출을 막는다. */
+    var promptUp = !!bio.pending;
+    lock.visible = true; lock.mode = opts.preview ? "preview" : "app"; lock.busy = promptUp; lock.autoPrompted = promptUp;
     var ov = $("#lockOverlay");
     ov.hidden = false;
     ov.classList.remove("shake");
@@ -5866,6 +5935,9 @@
     lockBodyScroll(anyOverlayOpen());
   }
   function unlockSucceeded(method) {
+    /* v1.2.1 — 해제 성공 시각 기록 + 1.5초 쿨다운(직후 발생하는 hidden/visible·blur/focus 깜빡임 무시) */
+    lock.unlockedAt = Date.now();
+    lock.cooldownUntil = lock.unlockedAt + LOCK_RELOCK_COOLDOWN_MS;
     var fp = $("#lockFpBtn");
     fp.classList.remove("busy"); fp.classList.add("ok");
     $("#lockQuestion").textContent = "잠금이 해제되었어요";
@@ -5892,6 +5964,7 @@
   }
   function attemptUnlock(source) {
     if (lock.busy || !lock.visible) return;
+    if (bio.pending) return; // v1.2.1 — 네이티브 지문 창이 이미 떠 있으면 중복 호출 0
     lock.busy = true;
     var fp = $("#lockFpBtn");
     fp.classList.add("busy");
@@ -5939,6 +6012,14 @@
   }
   document.addEventListener("visibilitychange", function () {
     if (!state.prefs.lock.biometric) return;
+    /* v1.2.1 — 지문(BiometricPrompt) 창이 떠 있는 동안(lock.busy · bio.pending)과 해제 성공 직후 1.5초
+       쿨다운에는 hidden/visible 을 재잠금 계산에 쓰지 않는다. 시스템 지문 창 자체가 만드는
+       hidden→visible·blur/focus 깜빡임을 ‘앱을 백그라운드에 다녀옴’으로 오인해 ‘즉시’ 재잠금이
+       걸리고 지문을 두 번 묻던 문제를 막는다. */
+    if (lock.busy || bio.pending || lockInCooldown()) {
+      if (!document.hidden) lock.hiddenAt = null;
+      return;
+    }
     if (document.hidden) { lock.hiddenAt = Date.now(); return; }
     if (!lock.visible && lock.hiddenAt) {
       var diff = Date.now() - lock.hiddenAt;
@@ -6116,18 +6197,13 @@
         return;
       }
       if (t.closest("#r2StatsRefreshBtn")) { ensureR2Stats(true); return; }
+      if (t.closest("#appRefreshBtn")) { refreshAppToLatest(); return; }
       if (t.closest("#r2TestBtn")) { r2TestConnection(); return; }
       if (t.closest("#lockPreviewBtn")) { showLock({ preview: true }); return; }
       if (t.closest("#lockNowBtn")) { showLock({ preview: false }); return; }
       var rl = t.closest("[data-relock]"); if (rl) { setRelock(rl.getAttribute("data-relock")); return; }
       if (t.closest("#openTrashBtn")) { openTrash(); return; }
       if (t.closest("#importDropBtn")) { $("#dayoneFile").click(); return; }
-      if (t.closest("#importSampleBtn")) {
-        if (!DAYONE_SAMPLE) { showImportError("샘플 파일을 찾지 못했어요", "samples/dayone-sample.js 를 불러오지 못했어요."); return; }
-        runImportPreview(DAYONE_SAMPLE, "dayone-sample.json", "샘플 Day One 백업 · 6편");
-        var area = $("#importArea"); if (area) area.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        return;
-      }
       if (t.closest("#importResetBtn")) { state.importWizard = { stage: "idle" }; renderImportArea(); return; }
       if (t.closest("#importMergeBtn")) { mergeImported(); return; }
       if (t.closest("#importCancelBtn")) { state.importWizard = { stage: "idle" }; renderImportArea(); return; }
@@ -6408,7 +6484,23 @@
       autoPurgeExpiredTrash(); // v1.1.7 — 보관 기간(30일)이 지난 휴지통 항목이 있으면 시작 시 정리
       if (state.prefs.lock.biometric) {
         // 앱 실행 시 지문 잠금
-        showLock({ preview: false });
+        /* v1.2.1 — 직전 페이지가 우리 SW 자동 새로고침으로 내려보낸 경우(sessionStorage 1회용 플래그, 60초 내)에는
+           이미 지문을 통과한 같은 앱 세션이므로 잠금을 다시 묻지 않는다(2차 지문 0). 앱을 새로 실행하면 플래그가 없다. */
+        var swReloadContinue = false;
+        try {
+          var swReloadAt = Number(sessionStorage.getItem("daylog.swReloadAt") || 0);
+          if (swReloadAt) {
+            sessionStorage.removeItem("daylog.swReloadAt");
+            if (Date.now() - swReloadAt < 60000) swReloadContinue = true;
+          }
+        } catch (e) {}
+        if (swReloadContinue) {
+          lock.unlockedAt = Date.now();
+          lock.cooldownUntil = lock.unlockedAt + LOCK_RELOCK_COOLDOWN_MS;
+          maybeRunMonthlyBackup();
+        } else {
+          showLock({ preview: false });
+        }
       } else {
         // 매월 1일 자동 백업: 이번 달 첫 실행이면 daylog-latest-backup.json 자동 저장(잠금 시에는 해제 후 실행)
         maybeRunMonthlyBackup();
@@ -6441,7 +6533,12 @@
           if (!hadController) return; // 최초 등록/첫 claim 은 새로고침 불필요
           if (swReloaded) return;
           if (state.editor) return; // 작성 중 입력 유실 방지 — 다음 실행에 새 버전으로 열림
+          /* v1.2.1 — 지문 잠금 화면·인증 중·해제 직후에는 자동 새로고침하지 않는다.
+             여기서 reload 하면 방금 푼 잠금이 다시 걸려 지문을 두 번 묻게 된다.
+             새 SW 는 이미 활성화(Network-First)되어 다음 실행에 새 파일로 열린다. */
+          if (lock.visible || lock.busy || bio.pending || lockInCooldown() || lock.unlockedAt) return;
           swReloaded = true;
+          try { sessionStorage.setItem("daylog.swReloadAt", String(Date.now())); } catch (e) {}
           try { location.reload(); } catch (e) {}
         });
       } catch (e) {}
