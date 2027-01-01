@@ -1,16 +1,16 @@
-/* 데이로그(DayLog) v1.1.1 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.1.1 (asset r2) — 오프라인 PWA 서비스워커
  * 앱 셸 + 로컬 샘플 사진 + r2-client.js를 캐시해서 인터넷 없이도 100% 열린다.
  * (Firebase SDK·Worker 통신은 외부 출처이므로 캐시하지 않는다 — 오프라인에서도 앱은 로컬/샘플 모드로 열린다.)
  */
-const CACHE = "daylog-v1.1.1";
+const CACHE = "daylog-v1.1.2";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.1.1",
+  "./styles.css?v=1.1.2",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.1.1",
-  "./app.js?v=1.1.1",
+  "./r2-client.js?v=1.1.2",
+  "./app.js?v=1.1.2",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

@@ -11,8 +11,8 @@ android {
         applicationId = "com.daylog.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
     }
 
     // 고정(릴리스) 서명 키 — GitHub Actions Secrets가 환경변수로 주입한다.

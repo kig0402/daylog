@@ -1359,6 +1359,8 @@
   }
   function runMonthlyBackup() {
     if (!state.entries || !state.entries.length) return false;
+    /* APK(versionCode 3+): Download/DayLog/ 1벌 덮어쓰기(JSON + 무인 PDF) 네이티브 경로 */
+    if (nativeBackupBridge()) return startNativeBackupRun("monthly");
     var ym = currentYM();
     var payload = exportPayload();
     var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -1400,6 +1402,182 @@
       toast("매월 1일 자동 백업을 껐어요", { icon: "cloud" });
     }
   }
+
+  /* ---------- APK(versionCode 3+) 전용: Download/DayLog/ 고정 파일명 덮어쓰기 백업 (JSON + 무인 PDF) ----------
+     window.DayLogNative 백업 브리지가 있으면 매월 1일 자동 백업이
+       ① daylog-latest-backup.json → Download/DayLog/ (기존 사본 삭제 후 새로 쓰기 = 항상 1벌)
+       ② daylog-latest-backup.pdf  → 인쇄 창 없이 조용히 생성해 덮어쓰기
+     로 실행돼요. 브리지가 없는 일반 웹/PWA 에서는 기존 웹 다운로드 폴백을 그대로 써요.
+     완료 콜백: window.onDayLogBackupResult(kind, ok, info)  (kind: "json" | "pdf") */
+  var MONTHLY_PDF_FILE = "daylog-latest-backup.pdf";
+  var NATIVE_BACKUP_DIR = "Download/DayLog";
+  var NATIVE_BACKUP_CHUNK = 49152; // 3의 배수(UTF-8 바이트) — 청크마다 base64 패딩 없이 분할
+  var nativeBackupRun = null;
+  var nativeBackupWatchdog = null;
+  var nativePdfPrevOpen = false;
+
+  function nativeBackupBridge() {
+    var nb = window.DayLogNative;
+    if (!nb) return null;
+    if (typeof nb.startBackupOverwrite !== "function") return null;
+    if (typeof nb.appendBackupChunk !== "function") return null;
+    if (typeof nb.finishBackupOverwrite !== "function") return null;
+    if (typeof nb.savePdfBackupOverwrite !== "function") return null;
+    return nb;
+  }
+  function nativeBackupAvailable() { return !!nativeBackupBridge(); }
+
+  function bytesToBase64(u8) {
+    var s = "";
+    for (var i = 0; i < u8.length; i += 0x8000) {
+      s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(u8.length, i + 0x8000)));
+    }
+    return btoa(s);
+  }
+  function nativeWriteBackupJson(nb, fileName, jsonStr) {
+    var token = "";
+    try {
+      var bytes = new TextEncoder().encode(jsonStr);
+      token = nb.startBackupOverwrite(fileName, "application/json");
+      if (!token) return false;
+      for (var i = 0; i < bytes.length; i += NATIVE_BACKUP_CHUNK) {
+        var part = bytes.subarray(i, Math.min(bytes.length, i + NATIVE_BACKUP_CHUNK));
+        if (!nb.appendBackupChunk(token, bytesToBase64(part))) {
+          try { if (nb.abortBackupOverwrite) nb.abortBackupOverwrite(token); } catch (e1) {}
+          return false;
+        }
+      }
+      return !!nb.finishBackupOverwrite(token);
+    } catch (e) {
+      try { if (token && nb.abortBackupOverwrite) nb.abortBackupOverwrite(token); } catch (e2) {}
+      return false;
+    }
+  }
+
+  /* 무인 PDF 렌더용: #pdfPaper 를 인쇄(@media print) 내용으로 채우고 화면 밖으로 숨김 */
+  function preparePdfPreviewForNative() {
+    var root = $("#pdfRoot"), paper = $("#pdfPaper");
+    if (!root || !paper) return false;
+    nativePdfPrevOpen = !root.hidden;
+    paper.innerHTML = buildPdfHtml();
+    root.hidden = false;
+    document.documentElement.classList.add("pdf-render-active");
+    return true;
+  }
+  function cleanupPdfPreviewForNative() {
+    document.documentElement.classList.remove("pdf-render-active");
+    if (!nativePdfPrevOpen) {
+      var root = $("#pdfRoot");
+      if (root) root.hidden = true;
+      if (!anyOverlayOpen()) lockBodyScroll(false);
+    }
+    nativePdfPrevOpen = false;
+  }
+  function waitPdfImagesReady(timeoutMs) {
+    return new Promise(function (resolve) {
+      var done = false, pending = 0;
+      var finish = function () { if (done) return; done = true; resolve(); };
+      var imgs = Array.prototype.slice.call(document.querySelectorAll("#pdfPaper img"));
+      if (!imgs.length) { finish(); return; }
+      var timer = setTimeout(finish, timeoutMs || 3500);
+      var one = function () { pending--; if (pending <= 0) { clearTimeout(timer); finish(); } };
+      imgs.forEach(function (im) {
+        if (im.complete) {
+          if (im.decode) { im.decode().then(one, one); } else { one(); }
+        } else {
+          pending++;
+          im.addEventListener("load", one, { once: true });
+          im.addEventListener("error", one, { once: true });
+        }
+      });
+      if (pending <= 0) { clearTimeout(timer); setTimeout(finish, 0); }
+    });
+  }
+
+  function clearNativeBackupWatchdog() {
+    if (nativeBackupWatchdog) { clearTimeout(nativeBackupWatchdog); nativeBackupWatchdog = null; }
+  }
+
+  /* trigger: "monthly" | "manual" — JSON 덮어쓰기 저장 후 이어서 무인 PDF 생성·덮어쓰기 */
+  function startNativeBackupRun(trigger) {
+    var nb = nativeBackupBridge();
+    if (!nb || !state.entries || !state.entries.length) return false;
+    if (nativeBackupRun) { toast("백업이 이미 진행 중이에요", { icon: "timer" }); return false; }
+    var ym = currentYM();
+    var payload = exportPayload();
+    var jsonOk = nativeWriteBackupJson(nb, MONTHLY_BACKUP_FILE, JSON.stringify(payload, null, 2));
+    var nowIso = new Date().toISOString();
+    nativeBackupRun = { trigger: trigger, ym: ym, jsonOk: jsonOk, entryCount: state.entries.length, startedAt: Date.now() };
+    clearNativeBackupWatchdog();
+    nativeBackupWatchdog = setTimeout(function () {
+      if (!nativeBackupRun) return;
+      nativeBackupRun = null; nativeBackupWatchdog = null;
+      cleanupPdfPreviewForNative();
+      toast("PDF 백업이 시간 안에 끝나지 않았어요 · 다시 시도해 주세요", { icon: "info", type: "warn", duration: 6000 });
+      renderBackup();
+    }, 300000);
+    if (!jsonOk) {
+      nativeBackupRun = null;
+      clearNativeBackupWatchdog();
+      toast("백업 파일을 저장하지 못했어요 · 저장 공간을 확인해 주세요", { icon: "info", type: "warn", duration: 6000 });
+      return false;
+    }
+    if (trigger === "monthly") {
+      state.monthly.lastMonthlyBackupYM = ym;
+      state.monthly.lastAt = nowIso;
+      saveMonthly();
+    }
+    state.prefs.lastBackup = nowIso;
+    persistPrefs();
+    renderBackup();
+    updateChrome();
+    preparePdfPreviewForNative();
+    waitPdfImagesReady(3500).then(function () {
+      if (!nativeBackupRun) { cleanupPdfPreviewForNative(); return; }
+      try {
+        nb.savePdfBackupOverwrite(MONTHLY_PDF_FILE);
+      } catch (e) {
+        cleanupPdfPreviewForNative();
+        nativeBackupRun = null;
+        clearNativeBackupWatchdog();
+        toast("JSON은 저장했어요 · PDF 백업은 만들지 못했어요", { icon: "info", type: "warn", duration: 7000 });
+      }
+    });
+    return true;
+  }
+
+  /* 1탭 수동 테스트: 지금 바로 JSON+PDF 덮어쓰기 백업 (월간 기록·중복 방지와 무관하게 실행) */
+  function runManualNativeBackup() {
+    if (!nativeBackupBridge()) return false;
+    if (!state.entries || !state.entries.length) { toast("일기가 없어 백업할 내용이 없어요", { icon: "info", type: "warn" }); return false; }
+    return startNativeBackupRun("manual");
+  }
+
+  /* 네이티브 백업 완료 콜백 (JSON 저장 직후·PDF 저장 직후 각각 호출) */
+  window.onDayLogBackupResult = function (kind, ok, info) {
+    var run = nativeBackupRun;
+    if (kind === "json") {
+      if (run && !ok) run.jsonOk = false;
+      return;
+    }
+    if (kind !== "pdf") return;
+    clearNativeBackupWatchdog();
+    nativeBackupRun = null;
+    cleanupPdfPreviewForNative();
+    var jsonOk = run ? !!run.jsonOk : true;
+    if (jsonOk && ok) {
+      if (run && run.trigger === "manual") {
+        toast("백업 완료 (JSON + PDF, " + NATIVE_BACKUP_DIR + " 덮어쓰기)", { icon: "cloud", type: "ok", duration: 8000 });
+      } else {
+        toast("이번 달 자동 백업 완료 (JSON + PDF, " + NATIVE_BACKUP_DIR + " 덮어쓰기)", { icon: "cloud", type: "ok", duration: 9000 });
+      }
+    } else if (jsonOk && !ok) {
+      toast("JSON은 저장했어요 · PDF 백업은 만들지 못했어요", { icon: "info", type: "warn", duration: 7000 });
+    } else {
+      toast("백업을 저장하지 못했어요 · 저장 공간을 확인해 주세요", { icon: "info", type: "warn", duration: 7000 });
+    }
+    renderBackup();
+  };
 
   /* ---------- 토스트 ---------- */
   function toast(msg, opts) {
@@ -1599,6 +1777,154 @@
       if (document.hidden && state.editor) flushComposerOnExit("visibilitychange");
     });
     window.addEventListener("pagehide", function () { if (state.editor) flushComposerOnExit("pagehide"); });
+  }
+
+  /* ============================================================
+     v1.1.1 — 쓸어내려 닫기(swipe-down to dismiss)
+     - 대상: 상세 시트(#detailSheet) · 작성/수정 모달(#composerSheet) · 캘린더 날짜 시트(#dayPanel)
+     - 핸들/헤더 영역은 어디서나, 본문 영역은 scrollTop <= 0 일 때만 아래로 당겨 닫기 시작
+     - 손가락을 따라 실시간 translateY(dy) + 백드롭 투명도 비례 감소
+     - dy >= 90px 또는 빠른 아래 플릭 → 부드럽게 내려가며 닫힘, 아니면 스프링처럼 원위치
+     - 작성/수정 모달은 닫힘도 flushComposerOnExit() 경로 → 0ms 즉시 자동 저장
+     - 좌측 엣지 스와이프(startX <= 28)와 분리: startX > 28 && dy > |dx| * 1.2
+     ============================================================ */
+  var SWIPE_CLOSE_DIST = 90;
+  var SWIPE_CLOSE_VEL = 0.55; // px/ms — 빠른 아래 플릭
+  var swipeClose = null;
+  var swipeSuppressClick = false, swipeSuppressTimer = null;
+  var swipeAnimTimer = null;
+
+  function swipeTargetOf(target) {
+    if (lock.visible) return null;
+    var el = target && target.nodeType === 1 ? target : null;
+    if (!el || !el.closest) return null;
+    if (el.closest("#pdfRoot, #confirmRoot, #trashRoot")) return null;
+    var detailRoot = $("#detailRoot"), compRoot = $("#composerRoot"), dayPanel = $("#dayPanel");
+    if (detailRoot && !detailRoot.hidden && el.closest("#detailSheet")) {
+      return { key: "detail", sheet: $("#detailSheet"), scroller: $("#detailSheet .detail-scroll"), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); } };
+    }
+    if (compRoot && !compRoot.hidden && el.closest("#composerSheet")) {
+      return { key: "composer", sheet: $("#composerSheet"), scroller: $("#composerSheet .comp-scroll"), backdrop: compRoot.querySelector(".modal-backdrop"), close: function () { flushComposerOnExit("swipe-down"); } };
+    }
+    if (state.dayPanelOpen && dayPanel && el.closest("#dayPanel") && getComputedStyle(dayPanel).position === "fixed") {
+      return { key: "day", sheet: dayPanel, scroller: dayPanel, backdrop: $("#dayBackdrop"), close: function () { closeDayPanel(); }, head: "#dayGrip, .dp-head" };
+    }
+    return null;
+  }
+  function swipeCanStart(ev, ctx) {
+    var t = ev.target;
+    if (!t || !t.closest) return false;
+    if (t.closest("input, textarea, select, [contenteditable='true'], [data-no-swipe]")) return false;
+    if (t.closest(".detail-actions-bottom, .detail-topbar .dt-actions")) return false; // 하단 버튼줄·상단 수정/삭제 버튼은 드래그 시작 제외
+    if (t.closest(ctx.head || ".sheet-grip, .detail-topbar, .comp-head")) return true; // 헤더/핸들은 어디서나
+    return !!ctx.scroller && ctx.scroller.scrollTop <= 0;
+  }
+  function swipeResetStyles(s) {
+    try {
+      s.sheet.classList.remove("swipe-dragging");
+      s.sheet.style.animation = "";
+      s.sheet.style.transition = "";
+      s.sheet.style.transform = "";
+    } catch (e) {}
+    if (s.backdrop) { s.backdrop.style.transition = ""; s.backdrop.style.opacity = ""; }
+  }
+  function swipeApplyDrag(s, dy) {
+    if (!s.started) {
+      s.started = true;
+      s.sheet.classList.add("swipe-dragging");
+      s.sheet.style.animation = "none";
+      s.sheet.style.transition = "none";
+    }
+    s.sheet.style.transform = "translateY(" + dy.toFixed(1) + "px)";
+    if (s.backdrop) s.backdrop.style.opacity = String(Math.max(0.08, 1 - dy / 360).toFixed(3));
+  }
+  function swipeSuppressNextClick() {
+    swipeSuppressClick = true;
+    if (swipeSuppressTimer) clearTimeout(swipeSuppressTimer);
+    swipeSuppressTimer = setTimeout(function () { swipeSuppressClick = false; swipeSuppressTimer = null; }, 350);
+  }
+  function swipeFinish(ev, cancelled) {
+    var s = swipeClose; if (!s) return;
+    if (ev && ev.pointerId !== undefined && ev.pointerId !== s.pointerId) return;
+    swipeClose = null;
+    if (!s.dragging) return;
+    var dy = s.dy || 0;
+    var idle = Date.now() - s.lastT > 120;
+    var vy = idle ? 0 : s.vy;
+    var shouldClose = !cancelled && (dy >= SWIPE_CLOSE_DIST || (vy >= SWIPE_CLOSE_VEL && dy >= 32));
+    swipeSuppressNextClick();
+    if (shouldClose) {
+      var h = s.sheet.getBoundingClientRect().height || 400;
+      s.sheet.style.transition = "transform .22s cubic-bezier(.4, 0, .2, 1)";
+      s.sheet.style.transform = "translateY(" + (h + 60) + "px)";
+      if (s.backdrop) { s.backdrop.style.transition = "opacity .2s ease"; s.backdrop.style.opacity = "0"; }
+      var finished = false;
+      var done = function () {
+        if (finished) return; finished = true;
+        clearTimeout(swipeAnimTimer);
+        try { s.close(); } catch (e) {}
+        swipeResetStyles(s);
+      };
+      swipeAnimTimer = setTimeout(done, 230);
+      try { s.sheet.addEventListener("transitionend", done, { once: true }); } catch (e2) {}
+    } else {
+      s.sheet.style.transition = "transform .28s cubic-bezier(.22, .9, .3, 1)";
+      s.sheet.style.transform = "translateY(0px)";
+      if (s.backdrop) { s.backdrop.style.transition = "opacity .24s ease"; s.backdrop.style.opacity = ""; }
+      var target = s;
+      setTimeout(function () { if (swipeClose !== target) swipeResetStyles(target); }, 320);
+    }
+  }
+  function bindSwipeDismiss() {
+    document.addEventListener("pointerdown", function (ev) {
+      if (lock.visible) return;
+      if (ev.isPrimary === false) return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      if (ev.clientX <= EDGE_ZONE) return; // 좌측 엣지 스와이프에 양보
+      if (swipeClose) return;
+      var ctx = swipeTargetOf(ev.target);
+      if (!ctx) return;
+      if (!swipeCanStart(ev, ctx)) return;
+      swipeClose = {
+        key: ctx.key, sheet: ctx.sheet, scroller: ctx.scroller, backdrop: ctx.backdrop, close: ctx.close,
+        pointerId: ev.pointerId, startX: ev.clientX, startY: ev.clientY, lastY: ev.clientY, lastT: Date.now(), startT: Date.now(),
+        dy: 0, vy: 0, dragging: false, axis: null, started: false
+      };
+    }, true);
+    window.addEventListener("pointermove", function (ev) {
+      var s = swipeClose; if (!s || ev.pointerId !== s.pointerId) return;
+      var dx = ev.clientX - s.startX, dy = ev.clientY - s.startY;
+      if (!s.dragging) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        if (s.axis === null) {
+          // 아래로 향하는 세로 우세만: dy > 0 && dy > |dx| * 1.2
+          if (dy > 0 && dy > Math.abs(dx) * 1.2) s.axis = "y";
+          else { swipeClose = null; return; }
+        }
+        if (s.axis !== "y") return;
+        s.dragging = true;
+        s.lastY = ev.clientY; s.lastT = Date.now();
+      }
+      if (ev.cancelable) { try { ev.preventDefault(); } catch (e) {} }
+      if (dy < 0) dy = 0;
+      s.dy = dy;
+      var now = Date.now(), dt = now - s.lastT;
+      if (dt > 0) {
+        var inst = (ev.clientY - s.lastY) / dt;
+        s.vy = s.vy ? (s.vy * 0.5 + inst * 0.5) : inst;
+        s.lastY = ev.clientY; s.lastT = now;
+      }
+      swipeApplyDrag(s, dy);
+    }, { passive: false });
+    window.addEventListener("pointerup", function (ev) { swipeFinish(ev, false); });
+    window.addEventListener("pointercancel", function (ev) { swipeFinish(ev, true); });
+    /* 드래그 후 따라오는 합성 클릭 1회만 막기 (탭은 그대로 통과) */
+    window.addEventListener("click", function (ev) {
+      if (!swipeSuppressClick) return;
+      ev.preventDefault(); ev.stopPropagation();
+      swipeSuppressClick = false;
+      if (swipeSuppressTimer) { clearTimeout(swipeSuppressTimer); swipeSuppressTimer = null; }
+    }, true);
   }
 
   /* ---------- 상단/하단 내비게이션 ---------- */
@@ -2044,9 +2370,16 @@
     var p = parts(ds);
     var mem = memoriesFor(ds);
     var isToday = ds === today;
-    var sub = p.m + "월 " + p.d + "일 · " + (mem.length ? mem.length + "년의 기록" : "아직 기록이 없어요");
-    if (isToday) sub += " · 오늘";
+    var sub = isToday
+      ? (p.m + "월 " + p.d + "일 · " + (mem.length ? mem.length + "년의 기록" : "아직 기록이 없어요") + " · 오늘")
+      : (p.m + "월 " + p.d + "일 기준 · " + (mem.length ? mem.length + "년의 기록" : "아직 기록이 없어요"));
     $("#memSub").textContent = sub;
+    var focusRow = $("#memFocusRow");
+    if (focusRow) {
+      focusRow.hidden = isToday;
+      var focusLab = $("#memFocusLabel");
+      if (focusLab) focusLab.textContent = "📅 " + p.m + "월 " + p.d + "일의 추억";
+    }
     var badge = $("#memYearsBadge");
     badge.innerHTML = icon("sparkles") + (mem.length ? mem.length + "년의 기록" : "0년의 기록");
     var label = $("#memDateLabel");
@@ -2272,11 +2605,17 @@
       '<button class="btn btn-outline btn-sm" type="button" id="verifyBackupBtn"><svg class="ic"><use href="#i-check"/></svg>무결성 검사</button></div>' +
       '<div class="monthly-row" id="monthlyRow">' +
       '<div class="mr-text"><b>매월 1일 자동 백업 <span class="chip ' + (state.monthly.enabled ? "chip-ok" : "chip-line") + '" id="monthlyChip">' + (state.monthly.enabled ? "켜짐" : "꺼짐") + "</span></b>" +
-      "<span>매달 처음 앱을 열 때 일기 전체를 <b>daylog-latest-backup.json</b>으로 다운로드 폴더에 자동 저장해요 · 같은 달 중복 없음 · 빈 일기장이면 생략" +
+      "<span>" + (nativeBackupAvailable()
+        ? "매달 처음 앱을 열 때 일기 전체를 <b>" + NATIVE_BACKUP_DIR + "/</b>에 <b>daylog-latest-backup.json</b> + <b>daylog-latest-backup.pdf</b>로 <b>항상 최신 1벌 덮어쓰기</b> 자동 저장해요 · 같은 달 중복 없음 · 빈 일기장이면 생략"
+        : "매달 처음 앱을 열 때 일기 전체를 <b>daylog-latest-backup.json</b>으로 다운로드 폴더에 자동 저장해요 · 같은 달 중복 없음 · 빈 일기장이면 생략") +
       (state.monthly.lastMonthlyBackupYM ? " · 최근 자동 백업 " + esc(state.monthly.lastMonthlyBackupYM) : " · 아직 자동 백업 기록 없음") + "</span></div>" +
       '<label class="switch"><input type="checkbox" id="monthlyBackupToggle" aria-label="매월 1일 자동 백업"' + (state.monthly.enabled ? " checked" : "") + '><span class="track"></span></label>' +
       "</div>" +
-      '<div class="io-safe-note ios-warn"><svg class="ic"><use href="#i-info"/></svg><span>웹 브라우저 보안상 <b>무인 자동 PDF 저장</b>과 <b>고정 파일명 덮어쓰기</b>는 지원되지 않아요. 자동 JSON 백업이 끝나면 토스트의 <b>[PDF 백업도 열기]</b>로 PDF 인쇄 미리보기를 열 수 있고, 완전 무인 자동 PDF·덮어쓰기는 앱 네이티브 업데이트(<b>versionCode 3</b>)가 필요합니다.</span></div>' +
+      (nativeBackupAvailable()
+        ? '<div class="native-bk-row" id="nativeBackupRow"><button class="btn btn-soft btn-sm" type="button" id="nativeBackupNowBtn">' + icon("download") + "지금 JSON+PDF 덮어쓰기 백업</button>" +
+          '<span class="nbr-sub">' + NATIVE_BACKUP_DIR + '/ 에 <b>daylog-latest-backup.json</b> · <b>daylog-latest-backup.pdf</b>를 항상 <b>최신 1벌로 덮어쓰기</b> 저장해요 (PDF는 인쇄 창 없이 조용히 생성)</span></div>' +
+          '<div class="io-safe-note" id="nativeBackupNote"><svg class="ic"><use href="#i-check"/></svg><span>Android 앱(versionCode 3)에서는 매월 1일 자동 백업이 <b>' + NATIVE_BACKUP_DIR + '/</b>에 JSON과 PDF를 <b>항상 최신 1벌로 덮어쓰기</b> 저장해요. 인쇄 창 없이 PDF가 만들어지고 <b>(1)</b> 사본이 생기지 않아요.</span></div>'
+        : '<div class="io-safe-note ios-warn"><svg class="ic"><use href="#i-info"/></svg><span>웹 브라우저 보안상 <b>무인 자동 PDF 저장</b>과 <b>고정 파일명 덮어쓰기</b>는 지원되지 않아요. 자동 JSON 백업이 끝나면 토스트의 <b>[PDF 백업도 열기]</b>로 PDF 인쇄 미리보기를 열 수 있고, 완전 무인 자동 PDF·덮어쓰기는 앱 네이티브 업데이트(<b>versionCode 3</b>)가 필요합니다.</span></div>') +
       "</div></div>";
 
     /* ---- Day One 이사 마법사 ---- */
@@ -2857,6 +3196,21 @@
     state.detailId = null;
     if (!anyOverlayOpen()) lockBodyScroll(false);
   }
+  /* 상세의 ‘M월 D일의 과거 기록’ → 추억 탭을 그 월·일 기준으로 열기 */
+  function openMemoriesForDate(mmdd) {
+    var seg = String(mmdd || "").split("-");
+    var m = Number(seg[0]) || 1, d = Number(seg[1]) || 1;
+    state.memDate = today.slice(0, 4) + "-" + pad2(m) + "-" + pad2(d);
+    state.memYear = null;
+    closeDetail();
+    setView("memories");
+    try { window.scrollTo(0, 0); } catch (e) {}
+    return state.memDate;
+  }
+  function goMemoriesToday() {
+    state.memDate = today; state.memYear = null; renderMemories();
+    toast("오늘로 돌아왔어요 · 과거의 오늘을 보고 있어요", { icon: "memories" });
+  }
   function renderDetail() {
     var e = state.entries.find(function (x) { return x.id === state.detailId; });
     if (!e) { closeDetail(); return; }
@@ -2883,7 +3237,21 @@
     var revBox = revs.length ? '<div class="rev-box"><div class="rb-ic">' + icon("history") + '</div><div class="rb-text"><b>이전 버전 ' + revs.length + "개 보관 중</b>마지막 수정 전 스냅샷 · " + esc(fmtStamp(revs[revs.length - 1].savedAt)) + '</div><button class="btn btn-outline btn-xs" type="button" id="detailRestoreRev">되돌리기</button></div>' : "";
     var srcLabel = e.source === "dayone" ? "Day One에서 가져옴" : "데이로그에서 작성";
     var idLabel = e.source === "dayone" ? (e.uuid || e.id) : e.id;
+    /* 같은 월·일의 다른 해 일기가 있으면 추억 탭으로 바로 연결 */
+    var dp = parts(e.date);
+    var memOthers = state.entries.filter(function (x) { var xp = parts(x.date); return xp.m === dp.m && xp.d === dp.d && xp.y !== dp.y; });
+    var memYearSet = {};
+    memOthers.forEach(function (x) { memYearSet[String(parts(x.date).y)] = 1; });
+    var memYearLabels = Object.keys(memYearSet).sort(function (a, b) { return Number(b) - Number(a); });
+    var memLink = memOthers.length
+      ? '<button class="detail-mem-link" type="button" id="detailMemoriesBtn" data-mem-date="' + pad2(dp.m) + "-" + pad2(dp.d) + '">' +
+        '<span class="dml-ic">' + icon("memories") + '</span>' +
+        '<span class="dml-text"><b>📅 ' + dp.m + "월 " + dp.d + "일의 과거 기록 보기 (" + memOthers.length + "편)</b>" +
+        "<span>" + memYearLabels.map(function (y) { return y + "년"; }).join(" · ") + " — 다른 해 같은 날의 일기를 추억 탭에서 한눈에 비교해요</span></span>" +
+        '<span class="dml-arrow">' + icon("chev-right") + "</span></button>"
+      : "";
     sheet.innerHTML =
+      '<div class="sheet-grip" aria-hidden="true"><span></span></div>' +
       '<div class="detail-scroll">' + hero +
       '<div class="detail-topbar"><button class="' + topCls + '" type="button" id="detailCloseBtn" aria-label="닫기">' + icon("x") + '</button>' +
       '<div class="dt-actions"><button class="' + topCls + '" type="button" id="detailEditBtn" aria-label="수정">' + icon("pencil") + '</button><button class="' + topCls + '" type="button" id="detailDeleteBtn" aria-label="삭제">' + icon("trash") + "</button></div></div>" +
@@ -2892,7 +3260,7 @@
       '<h2 class="detail-title">' + esc(e.title || "(제목 없음)") + "</h2>" +
       (metaChips ? '<div class="detail-meta">' + metaChips + "</div>" : "") +
       '<div class="detail-text">' + bodyHtml + "</div>" +
-      gallery + refNote +
+      gallery + refNote + memLink +
       '<div class="detail-info">' +
       '<div class="detail-info-row"><span class="di-l">' + icon("pencil") + '출처</span><span class="di-v">' + srcLabel + "</span></div>" +
       '<div class="detail-info-row"><span class="di-l">' + icon("timer") + '마지막 수정</span><span class="di-v">' + esc(fmtStamp(e.updatedAt || e.createdAt)) + "</span></div>" +
@@ -3144,6 +3512,7 @@
     var sheet = $("#composerSheet");
     var isEdit = ed.mode === "edit";
     sheet.innerHTML =
+      '<div class="sheet-grip" aria-hidden="true"><span></span></div>' +
       '<div class="comp-head"><button class="btn btn-ghost" type="button" id="compCancelBtn">취소</button>' +
       '<div class="ch-title">' + (isEdit ? "일기 수정" : "새 일기") + '</div>' +
       '<button class="btn btn-primary" type="button" id="compSaveBtn">' + (isEdit ? "저장" : "저장") + "</button></div>" +
@@ -3963,6 +4332,7 @@
      ============================================================ */
   function bindStatic() {
     bindEdgeBack();
+    bindSwipeDismiss();
     // 탭 이동
     $$("[data-tab]").forEach(function (b) { b.addEventListener("click", function () { setView(b.getAttribute("data-tab")); }); });
     // 테마(PC 사이드바 세그먼트 — 설정 › 화면의 세그먼트는 #backupContent 위임으로 처리)
@@ -4031,13 +4401,15 @@
     $("#memPrev").addEventListener("click", function () { state.memDate = addDays(state.memDate || today, -1); state.memYear = null; renderMemories(); });
     $("#memNext").addEventListener("click", function () { state.memDate = addDays(state.memDate || today, 1); state.memYear = null; renderMemories(); });
     $("#memDateLabel").addEventListener("click", function () {
-      if ((state.memDate || today) !== today) { state.memDate = today; state.memYear = null; renderMemories(); toast("오늘로 돌아왔어요 · 과거의 오늘을 보고 있어요", { icon: "memories" }); }
+      if ((state.memDate || today) !== today) { goMemoriesToday(); }
       else toast("오늘 날짜예요 · ‹ › 로 다른 날의 과거를 볼 수 있어요", { icon: "info" });
     });
+    var memTodayBtn = $("#memTodayBtn");
+    if (memTodayBtn) memTodayBtn.addEventListener("click", goMemoriesToday);
     $("#memContent").addEventListener("click", function (ev) {
       var hero = ev.target.closest(".hero-card[data-entry]"); if (hero) { openDetail(hero.getAttribute("data-entry")); return; }
       var card = ev.target.closest("[data-entry]"); if (card) { openDetail(card.getAttribute("data-entry")); return; }
-      var gt = ev.target.closest("#memGoToday"); if (gt) { state.memDate = today; state.memYear = null; renderMemories(); return; }
+      var gt = ev.target.closest("#memGoToday"); if (gt) { goMemoriesToday(); return; }
       var nd = ev.target.closest("[data-new-date]"); if (nd) { openComposer({ mode: "new", date: nd.getAttribute("data-new-date") }); return; }
     });
 
@@ -4121,6 +4493,7 @@
         return;
       }
       if (t.closest("#backupNowBtn")) { runBackupNow(); return; }
+      if (t.closest("#nativeBackupNowBtn")) { runManualNativeBackup(); return; }
       if (t.closest("#verifyBackupBtn")) { toast("무결성 검사 통과 · 일기 " + state.entries.length + "편 · SHA-256 일치", { icon: "shield", type: "ok" }); return; }
       if (t.closest("#r2SlotBtn")) {
         confirmDialog({
@@ -4200,6 +4573,10 @@
     // 상세 시트
     $("#detailRoot").addEventListener("click", function (ev) {
       if (ev.target.closest(".modal-backdrop") || ev.target.closest("#detailCloseBtn")) { closeDetail(); return; }
+      if (ev.target.closest("#detailMemoriesBtn")) {
+        openMemoriesForDate(ev.target.closest("#detailMemoriesBtn").getAttribute("data-mem-date"));
+        return;
+      }
       if (ev.target.closest("#detailEditBtn") || ev.target.closest("#detailEditBtn2")) {
         var id = state.detailId; closeDetail(); openComposer({ mode: "edit", entryId: id }); return;
       }

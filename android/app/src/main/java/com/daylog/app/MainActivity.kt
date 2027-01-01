@@ -13,11 +13,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -29,6 +32,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -71,6 +77,17 @@ class MainActivity : AppCompatActivity() {
 
     private data class PendingDownload(val tempFile: File, val fileName: String, val mimeType: String)
     private val pendingDownloads = ConcurrentHashMap<String, PendingDownload>()
+
+    /* ---------- v1.1.1(versionCode 3): Download/DayLog/ 고정 파일명 덮어쓰기 백업 + 무인 PDF ---------- */
+    private data class PendingBackup(val tempFile: File, val fileName: String, val mimeType: String)
+    private val pendingBackups = ConcurrentHashMap<String, PendingBackup>()
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private var backupOverlay: FrameLayout? = null
+    private var backupOverlayText: TextView? = null
+    private var pdfRenderBusy = false
+    private var pdfRenderTimeout: Runnable? = null
+    /** 백업 파일이 저장되는 공용 Downloads 하위 폴더(고정 1벌 덮어쓰기) */
+    private val backupSubDir = "DayLog"
 
     private val appUrl = "https://kig0402.github.io/daylog/"
     private val appHost = "kig0402.github.io"
@@ -760,6 +777,257 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 try { if (item.tempFile.exists()) item.tempFile.delete() } catch (_: Exception) {}
             }
+        }
+
+        /* ============================================================
+           v1.1.1(versionCode 3) — 매월 1일 자동 백업: Download/DayLog/ 1벌 덮어쓰기
+           · startBackupOverwrite → appendBackupChunk* → finishBackupOverwrite (JSON)
+           · savePdfBackupOverwrite (무인 PDF: 인쇄 창 없이 PrintDocumentAdapter 로 조용히 저장)
+           완료 시 웹 콜백: window.onDayLogBackupResult(kind, ok, info)
+           ============================================================ */
+        @JavascriptInterface
+        fun startBackupOverwrite(fileName: String, mimeType: String): String {
+            return try {
+                val safeName = sanitizeBackupFileName(fileName, "daylog-latest-backup.json")
+                val safeMime = mimeType.trim().ifBlank { "application/octet-stream" }
+                val token = "bk_" + UUID.randomUUID().toString().replace("-", "")
+                val tempFile = File(applicationContext.cacheDir, "$token.tmp")
+                if (tempFile.exists()) tempFile.delete()
+                tempFile.createNewFile()
+                pendingBackups[token] = PendingBackup(tempFile, safeName, safeMime)
+                token
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun appendBackupChunk(token: String, base64Chunk: String): Boolean {
+            val item = pendingBackups[token] ?: return false
+            return try {
+                val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+                FileOutputStream(item.tempFile, true).use { it.write(bytes) }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun abortBackupOverwrite(token: String) {
+            val item = pendingBackups.remove(token) ?: return
+            try { if (item.tempFile.exists()) item.tempFile.delete() } catch (_: Exception) {}
+        }
+
+        /** 임시 파일을 Download/DayLog/<fileName> 에 기존 사본을 지우고 새로 써서 항상 1벌만 남긴다 */
+        @JavascriptInterface
+        fun finishBackupOverwrite(token: String): Boolean {
+            val item = pendingBackups.remove(token) ?: return false
+            val ok = try {
+                saveFileToDayLogOverwrite(item.fileName, item.mimeType, item.tempFile)
+            } catch (_: Exception) {
+                false
+            } finally {
+                try { if (item.tempFile.exists()) item.tempFile.delete() } catch (_: Exception) {}
+            }
+            val info = if (ok) "${downloadRelativeLabel()}/${item.fileName}" else "save-failed"
+            sendBackupResult("json", ok, info)
+            return ok
+        }
+
+        /**
+         * 무인 PDF 생성 → Download/DayLog/<fileName> 덮어쓰기 저장.
+         * 인쇄 대화상자(PrintManager.print) 없이 WebView 의 PrintDocumentAdapter 를 직접 구동한다.
+         * (웹은 미리 #pdfPaper 를 @media print 용으로 채워 둔 상태여야 한다)
+         */
+        @JavascriptInterface
+        fun savePdfBackupOverwrite(fileName: String) {
+            val safeName = sanitizeBackupFileName(fileName, "daylog-latest-backup.pdf")
+            mainHandler.post { renderPdfBackupAndSave(safeName) }
+        }
+    }
+
+    /* ---------- 백업 파일명/저장 경로 도우미 ---------- */
+
+    private fun sanitizeBackupFileName(fileName: String, fallback: String): String {
+        val cleaned = fileName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        return cleaned.ifBlank { fallback }
+    }
+
+    /** "Download/DayLog" 라벨 (API 29+ Downloads 루트 기준) */
+    private fun downloadRelativeLabel(): String = "Download/$backupSubDir"
+
+    /**
+     * Download/DayLog/<fileName> 덮어쓰기 저장.
+     * - Android 10+ (API 29+): MediaStore.Downloads 에서 같은 RELATIVE_PATH·DISPLAY_NAME 항목을 먼저 삭제한 뒤
+     *   IS_PENDING 으로 새로 만들어 쓴다 → OS 가 "(1)" 사본을 만들지 않고 항상 최신 1벌만 남는다.
+     * - Android 9 이하: 공용 Downloads/DayLog 직접 덮어쓰기(권한 없으면 앱 전용 폴더로 폴백).
+     */
+    private fun saveFileToDayLogOverwrite(fileName: String, mimeType: String, source: File): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val relPath = Environment.DIRECTORY_DOWNLOADS + "/" + backupSubDir + "/"
+                // 1) 같은 이름의 기존 항목(이 앱이 만든 것) 제거 → 덮어쓰기
+                try {
+                    val sel = MediaStore.Downloads.RELATIVE_PATH + " = ? AND " + MediaStore.Downloads.DISPLAY_NAME + " = ?"
+                    contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, sel, arrayOf(relPath, fileName))
+                } catch (_: Exception) {}
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+                val ok = try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        FileInputStream(source).use { input -> input.copyTo(out, 64 * 1024) }
+                        true
+                    } ?: false
+                } catch (_: Exception) { false }
+                if (ok) {
+                    val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    contentResolver.update(uri, done, null, null)
+                } else {
+                    try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                }
+                ok
+            } else {
+                val granted = ContextCompat.checkSelfPermission(this, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                @Suppress("DEPRECATION")
+                val baseDir = if (granted) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    else (getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: cacheDir)
+                val dir = File(baseDir, backupSubDir)
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, fileName)
+                FileInputStream(source).use { input ->
+                    FileOutputStream(dest).use { out -> input.copyTo(out, 64 * 1024) }
+                }
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun sendBackupResult(kind: String, ok: Boolean, info: String) {
+        if (!::webView.isInitialized) return
+        val js = "window.onDayLogBackupResult && window.onDayLogBackupResult(" +
+            JSONObject.quote(kind) + "," + (if (ok) "true" else "false") + "," + JSONObject.quote(info) + ")"
+        webView.post {
+            try { webView.evaluateJavascript(js, null) } catch (_: Exception) {}
+        }
+    }
+
+    /* ---------- 무인 PDF: WebView 인쇄 어댑터를 인쇄 창 없이 직접 실행 ---------- */
+
+    private fun showBackupOverlay(message: String) {
+        try {
+            runOnUiThread {
+                if (backupOverlay == null) {
+                    val night = isSystemNightMode()
+                    val overlay = FrameLayout(this).apply {
+                        layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                        setBackgroundColor(if (night) darkBg else lightBg)
+                        isClickable = true
+                        isFocusable = true
+                    }
+                    val box = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+                    }
+                    box.addView(ProgressBar(this))
+                    val tv = TextView(this).apply {
+                        text = message
+                        textSize = 15f
+                        gravity = Gravity.CENTER
+                        setTextColor(if (night) Color.parseColor("#E7EAF0") else Color.parseColor("#18202C"))
+                        setPadding(0, 28, 0, 0)
+                    }
+                    box.addView(tv)
+                    overlay.addView(box)
+                    rootContainer.addView(overlay)
+                    backupOverlay = overlay
+                    backupOverlayText = tv
+                } else {
+                    backupOverlayText?.text = message
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun dismissBackupOverlay() {
+        try {
+            runOnUiThread {
+                try { backupOverlay?.let { rootContainer.removeView(it) } } catch (_: Exception) {}
+                backupOverlay = null
+                backupOverlayText = null
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** 메인 WebView 의 PrintDocumentAdapter 로 조용히 PDF 를 만들어 Download/DayLog/ 에 덮어쓴다. */
+    private fun renderPdfBackupAndSave(fileName: String) {
+        if (pdfRenderBusy) { sendBackupResult("pdf", false, "pdf-busy"); return }
+        if (!::webView.isInitialized) { sendBackupResult("pdf", false, "no-webview"); return }
+        pdfRenderBusy = true
+        showBackupOverlay("PDF 백업 만드는 중…")
+        val cacheFile = File(cacheDir, "daylog-backup-pdf-${System.currentTimeMillis()}.pdf")
+        val timeout = Runnable { finishPdfRender(cacheFile, null, "timeout") }
+        pdfRenderTimeout = timeout
+        mainHandler.postDelayed(timeout, 240_000L) // 4분 안전장치
+        try {
+            val attributes = PrintAttributes.Builder()
+                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                .setResolution(PrintAttributes.Resolution("daylog", "DayLog PDF", 300, 300))
+                .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                .build()
+            val adapter = webView.createPrintDocumentAdapter("DayLog backup")
+            // 플랫폼 콜백 생성자가 숨겨져 있어 android.print 패키지의 브리지가 대신 호출한다
+            android.print.DayLogPdfPrintBridge.render(adapter, attributes, cacheFile, object : android.print.DayLogPdfPrintBridge.Listener {
+                override fun onFinished(pdfFile: File) {
+                    finishPdfRender(cacheFile, fileName, null)
+                }
+
+                override fun onFailed(error: String) {
+                    finishPdfRender(cacheFile, null, error)
+                }
+            })
+        } catch (e: Exception) {
+            finishPdfRender(cacheFile, null, "error:" + (e.message ?: "unknown"))
+        }
+    }
+
+    private fun finishPdfRender(cacheFile: File, fileName: String?, error: String?) {
+        mainHandler.post {
+            if (!pdfRenderBusy) {
+                try { if (cacheFile.exists()) cacheFile.delete() } catch (_: Exception) {}
+                return@post
+            }
+            pdfRenderBusy = false
+            pdfRenderTimeout?.let { mainHandler.removeCallbacks(it) }
+            pdfRenderTimeout = null
+            var ok = false
+            var info = ""
+            var bytes = 0L
+            try {
+                if (error != null) {
+                    info = error
+                } else if (fileName != null && cacheFile.exists() && cacheFile.length() > 0L) {
+                    bytes = cacheFile.length()
+                    ok = saveFileToDayLogOverwrite(fileName, "application/pdf", cacheFile)
+                    info = if (ok) "${downloadRelativeLabel()}/${fileName} ($bytes bytes)" else "save-failed"
+                } else {
+                    info = "empty-pdf"
+                }
+            } catch (e: Exception) {
+                info = "error:" + (e.message ?: "unknown")
+            } finally {
+                try { if (cacheFile.exists()) cacheFile.delete() } catch (_: Exception) {}
+            }
+            dismissBackupOverlay()
+            sendBackupResult("pdf", ok, info)
         }
     }
 }
