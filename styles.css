@@ -1741,3 +1741,8 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
   .composer-sheet.kb-open .comp-scroll { padding-bottom: 30px; scroll-padding-bottom: 0; }
   .comp-caret-mirror { display: none !important; }
 }
+
+/* v1.1.2/v1.2.0 — 목록 하단 요약 카드 정리: [백업 · 안전장치 보기] 버튼 카드만 남기고 모바일 여백 정돈 */
+.list-side { margin-top: 14px; }
+.side-card { padding: 16px; }
+@media (min-width: 900px) { .list-side { margin-top: 28px; } }

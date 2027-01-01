@@ -2,7 +2,8 @@
  * v1.2.0: 작성/수정 모달 긴 글 · 키보드 커서 여유공간 — visualViewport 로 키보드 높이를 감지해
  *         모달을 키보드 위 가시 영역에 맞추고(.kb-open · 하단 여백 max(160px,35vh)),
  *         커서 미러로 측정한 커서가 키보드 상단 130px 안쪽으로 내려갈 때만 부드럽게 위로 스크롤
- *         (손으로 올려 둔 위치는 유지 · autoGrow 시 scrollTop 복원) (웹 전용 · android/ 무변경)
+ *         (손으로 올려 둔 위치는 유지 · autoGrow 시 scrollTop 복원)
+ *         + 설정·백업 카드 설명 6곳·목록 하단 요약 3블록 정리 (기능·버튼·스위치·입력칸 유지 · 웹 전용 · android/ 무변경)
  * v1.1.9: 지문(BiometricPrompt·WebAuthn) 잠금 해제 성공 시 토스트 제거 — 실패/취소 안내·잠금 기능은 유지
  *         (웹 전용 · android/ 무변경)
  * v1.1.8: 설정·백업 › 저장소 카드에 실제 R2 사용량(Worker GET /stats · v1.3.0 ListObjectsV2) 표시

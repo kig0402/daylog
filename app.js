@@ -2406,21 +2406,7 @@
     hydrateR2Photos(cont);
   }
   function buildListSide() {
-    var ym = today.slice(0, 7), mp = parts(today);
-    var monthEntries = entriesForMonth(ym);
-    var monthPhotos = monthEntries.reduce(function (a, e) { return a + entryPhotoCount(e); }, 0);
-    var latestPhotos = [];
-    sortDesc(state.entries).forEach(function (e) { entryPhotos(e).forEach(function (ph) { if (latestPhotos.length < 4) latestPhotos.push(ph); }); });
-    var totalPhotos = state.entries.reduce(function (a, e) { return a + entryPhotoCount(e); }, 0);
-    return (
-      '<div class="card side-card"><h4>' + icon("calendar") + fmtMonth(mp.y, mp.m) + " 기록</h4>" +
-      '<div class="sc-mini-stats"><div class="sc-mini"><b>' + monthEntries.length + '</b><span>일기</span></div><div class="sc-mini"><b>' + monthPhotos + '</b><span>사진</span></div><div class="sc-mini"><b>' + state.entries.length + '</b><span>전체 일기</span></div></div></div>' +
-      '<div class="card side-card"><h4>' + icon("image") + "최근 사진</h4>" +
-      (latestPhotos.length ? '<div class="side-photo-strip">' + latestPhotos.map(function (ph) { return photoImgHtml(ph, { alt: ph.alt }); }).join("") + "</div>" : '<p>아직 사진이 없어요.</p>') +
-      "</div>" +
-      '<div class="card side-card"><h4>' + icon("shield") + "기록 지킴이</h4><p>마지막 백업 · " + esc(fmtStamp(state.prefs.lastBackup)) + "<br>일기 " + state.entries.length + "편 · 사진 " + totalPhotos + "장 · WebP 2벌 보관</p>" +
-      '<button class="btn btn-soft btn-sm btn-block" type="button" data-goto-backup="1" style="margin-top:11px">백업 · 안전장치 보기</button></div>'
-    );
+    return '<div class="card side-card side-card-cta"><button class="btn btn-soft btn-sm btn-block" type="button" data-goto-backup="1">백업 · 안전장치 보기</button></div>';
   }
 
   /* ============================================================
@@ -3398,7 +3384,6 @@
       '<button class="btn btn-soft btn-sm" type="button" id="lockPreviewBtn"><svg class="ic"><use href="#i-fingerprint"/></svg>잠금 화면 미리보기</button>' +
       '<button class="btn btn-outline btn-sm" type="button" id="lockNowBtn"' + (lk.biometric ? "" : " disabled") + '><svg class="ic"><use href="#i-lock"/></svg>지금 잠그기</button>' +
       "</div></div>" +
-      '<div class="lock-note"><svg class="ic"><use href="#i-info"/></svg><span>PWA에서는 <b>WebAuthn(플랫폼 인증)</b>, Android APK에서는 <b>BiometricPrompt</b>로 기기 지문을 확인해요. ' + (nativeBiometricAvailable() ? "Android 브리지(DayLogNative) 연결됨 · " : "Android 브리지(DayLogNative) 대기 · ") + "시안에서는 ‘잠금 화면 미리보기’로 동작을 확인할 수 있어요. <em>(상태: '" + (lk.biometric ? "켜짐" : "꺼짐") + " · 재잠금 " + ({ now: "즉시", "1m": "1분", "5m": "5분" }[lk.relock] || "1분") + ")</em></span></div>" +
       "</div>";
 
     /* ---- 백업 상태 ---- */
@@ -3427,10 +3412,8 @@
       '<label class="switch"><input type="checkbox" id="monthlyBackupToggle" aria-label="매월 1일 자동 백업"' + (state.monthly.enabled ? " checked" : "") + '><span class="track"></span></label>' +
       "</div>" +
       (nativeBackupAvailable()
-        ? '<div class="native-bk-row" id="nativeBackupRow"><button class="btn btn-soft btn-sm" type="button" id="nativeBackupNowBtn">' + icon("download") + "지금 JSON+PDF 덮어쓰기 백업</button>" +
-          '<span class="nbr-sub">' + NATIVE_BACKUP_DIR + '/ 에 <b>daylog-latest-backup.json</b> · <b>daylog-latest-backup.pdf</b>를 항상 <b>최신 1벌로 덮어쓰기</b> 저장해요 (PDF는 인쇄 창 없이 조용히 생성)</span></div>' +
-          '<div class="io-safe-note" id="nativeBackupNote"><svg class="ic"><use href="#i-check"/></svg><span>Android 앱(versionCode 3)에서는 매월 1일 자동 백업이 <b>' + NATIVE_BACKUP_DIR + '/</b>에 JSON과 PDF를 <b>항상 최신 1벌로 덮어쓰기</b> 저장해요. 인쇄 창 없이 PDF가 만들어지고 <b>(1)</b> 사본이 생기지 않아요.</span></div>'
-        : '<div class="io-safe-note ios-warn"><svg class="ic"><use href="#i-info"/></svg><span>웹 브라우저 보안상 <b>무인 자동 PDF 저장</b>과 <b>고정 파일명 덮어쓰기</b>는 지원되지 않아요. 자동 JSON 백업이 끝나면 토스트의 <b>[PDF 백업도 열기]</b>로 PDF 인쇄 미리보기를 열 수 있고, 완전 무인 자동 PDF·덮어쓰기는 앱 네이티브 업데이트(<b>versionCode 3</b>)가 필요합니다.</span></div>') +
+        ? '<div class="native-bk-row" id="nativeBackupRow"><button class="btn btn-soft btn-sm" type="button" id="nativeBackupNowBtn">' + icon("download") + "지금 JSON+PDF 덮어쓰기 백업</button></div>"
+        : '') +
       "</div></div>";
 
     /* ---- Day One 이사 마법사 ---- */
@@ -3491,7 +3474,6 @@
       '<div class="wx-key-row"><input type="password" id="kmaKeyInp" value="" placeholder="' + (hasKey ? "인증키 저장됨 · 바꾸려면 새 키를 입력" : "data.go.kr 기상청 인증키 (단기·중기예보)") + '" autocomplete="off" aria-label="기상청 인증키"><button class="btn btn-primary btn-sm" type="button" id="kmaKeySaveBtn">저장</button>' +
       (hasKey ? '<button class="btn btn-outline btn-sm" type="button" id="kmaKeyClearBtn">키 지우기</button>' : "") +
       '<button class="btn btn-soft btn-sm" type="button" id="weatherRefreshBtn">' + icon("rotate") + "지금 불러오기</button></div>" +
-      '<div class="io-safe-note">' + icon("lock") + "<span>인증키는 <b>이 브라우저(localStorage)에만</b> 보관하고 data.go.kr 기상청 호출에만 사용해요. JSON·ZIP·PDF 백업 파일에는 포함되지 않아요. 키가 없거나 오프라인이면 Open-Meteo 폴백 → 그래도 안 되면 작성 모달의 날씨 배지를 탭해 직접 고를 수 있어요.</span></div>" +
       "</div></div>";
 
     /* ---- AI 삽화 (Google Gemini 이미지 생성 · v1.1.3 asset) ---- */
@@ -3505,8 +3487,6 @@
       '<div class="wx-key-row"><input type="password" id="geminiKeyInp" value="" placeholder="' + (hasGKey ? "API 키 저장됨 · 바꾸려면 새 키를 입력" : "Google AI Studio Gemini API 키 (AIza…)") + '" autocomplete="off" spellcheck="false" aria-label="Gemini API 키"><button class="btn btn-primary btn-sm" type="button" id="geminiKeySaveBtn">저장</button>' +
       (hasGKey ? '<button class="btn btn-outline btn-sm" type="button" id="geminiKeyClearBtn">키 지우기</button>' : "") +
       '</div>' +
-      '<div class="io-safe-note">' + icon("lock") + '<span>API 키는 <b>이 브라우저(localStorage daylog.geminiApiKey.v1)에만</b> 보관하고 Google Gemini 이미지 생성 호출에만 써요. JSON·ZIP·PDF 백업 파일과 저장소·코드에는 포함되지 않아요. 삽화를 만들 때 제목·본문 일부·날씨·장소가 Google Gemini API로 전송되고, 결과는 <b>미리보기</b>에서 <b>[이 그림 붙이기]</b>를 눌러야만 일기에 붙어요(붙인 뒤에도 삭제 가능).</span></div>' +
-      '<div class="ai-model-line">' + icon("sparkles") + '<span>모델 <b>' + esc(GEMINI_IMAGE_MODEL) + '</b> · 화풍 3종(수채화 · 필름 스케치 · 미니멀 일러스트) · 붙이면 400px/1600px WebP 2벌로 압축해 <b>AI 삽화</b> 배지와 함께 저장</span></div>' +
       '</div></div>';
 
     /* ---- R2 저장소 ---- */
@@ -3532,7 +3512,6 @@
       '<button class="btn btn-outline btn-xs" type="button" id="r2TestBtn">연결 테스트</button>' +
       (r2Url ? '<button class="btn btn-ghost btn-xs" type="button" id="r2ClearBtn">해제</button>' : "") + '</div></div>' +
       '<div class="r2-conn" id="r2ConnStatus">' + esc(r2ConnText()) + '</div>' +
-      '<div class="io-safe-note">' + icon("lock") + '<span>Worker URL은 <b>이 브라우저(localStorage)에만</b> 저장되고 백업 파일·저장소에는 포함되지 않아요. R2 키는 Cloudflare Worker에만 있어요. Worker URL을 비우면 사진은 <b>로컬(IndexedDB) 폴백</b>으로 안전하게 보관돼요.</span></div>' +
       "</div>" +
       '<div class="r2-slot"><span class="rs-l"><i></i> ' + (r2Ready ? "R2 Worker 연결 설정됨 · 사진은 비공개 R2로 업로드" : "R2 버킷 연결 슬롯 · URL 입력 전 (로컬 IndexedDB 폴백)") + '</span><button class="btn btn-outline btn-xs" type="button" id="r2SlotBtn">연결 방법 보기</button></div>' +
       "</div>";
@@ -3599,17 +3578,9 @@
         '<div class="bcard-titles"><h3>' + esc(u.email || "로그인됨") + ' <span class="chip chip-ok">' + icon("check") + '실제 내 일기장 모드</span></h3>' +
         '<p id="cloudStatusText">' + esc(cloudStatusText()) + '</p></div></div>' +
         '<div class="bcard-body">' +
-        '<div class="acct-info">' +
-        '<div><span>계정 UID</span><b class="mono">' + esc(u.uid) + '</b></div>' +
-        '<div><span>동기화 경로</span><b class="mono">haru_users/' + esc(u.uid) + '/daylog_entries</b></div>' +
-        '<div><span>내 일기</span><b>' + state.entries.length + '편 · 휴지통 ' + state.trash.length + '편</b></div>' +
-        '<div><span>로컬 캐시</span><b>' + (idb.ok ? "IndexedDB" : "localStorage 폴백") + ' · 오프라인 즉시 열기</b></div>' +
-        (cloud.conflicts ? '<div><span>충돌 보관</span><b>' + cloud.conflicts + '건 · 이전 버전에 저장됨</b></div>' : '') +
-        '</div>' +
         (cloud.error ? '<div class="acct-err" id="fbAuthError" role="status">' + esc(cloud.error) + '</div>' : '') +
         '<div class="acct-btns"><button class="btn btn-primary btn-sm" type="button" id="fbSyncNowBtn">' + icon("rotate") + '지금 동기화</button>' +
         '<button class="btn btn-outline btn-sm" type="button" id="fbSignOutBtn">로그아웃</button></div>' +
-        '<div class="io-safe-note">' + icon("shield") + '<span>모든 쓰기는 <b>setDoc(…, { merge: true })</b> + <b>rev/updatedAt 버전 비교</b>로만 해요. 원격이 더 최신이면 덮어쓰지 않고 충돌 리비전으로 보관하며, 빈 로컬 상태로 원격을 지우지 않아요. 삭제는 30일 휴지통(deletedAt) 후 2단계 확인을 거쳐 영구 삭제만 deleteDoc 해요.</span></div>' +
         '</div>';
     }
     return '<div class="bcard-head"><div class="bcard-ic ok"><svg class="ic"><use href="#i-cloud"/></svg></div>' +
