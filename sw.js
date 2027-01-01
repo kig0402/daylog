@@ -1,4 +1,5 @@
-/* 데이로그(DayLog) v1.2.13 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.2.14 — 오프라인 PWA 서비스워커
+ * v1.2.14 (asset — 웹 전용): 목록 검색·태그 바 스크롤 숨김
  * v1.2.13 (asset — 웹 전용): 설정·백업 상단 설명 삭제·제목 밸런스 조정
  * v1.2.12 (asset — 웹 전용): 일기 사진 터치 → 원본 전체 화면 뷰어
  * v1.2.11 (asset — 웹 전용): AI 삽화 429 무료 등급(limit 0)과 일시 한도 구분 안내
@@ -79,15 +80,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.2.13";
+const CACHE = "daylog-v1.2.14";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.2.13",
+  "./styles.css?v=1.2.14",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.2.13",
-  "./app.js?v=1.2.13",
+  "./r2-client.js?v=1.2.14",
+  "./app.js?v=1.2.14",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

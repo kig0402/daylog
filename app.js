@@ -1,5 +1,6 @@
 /* ============================================================
-   데이로그(DayLog) v1.2.13 — app.js
+   데이로그(DayLog) v1.2.14 — app.js
+   - v1.2.14 (asset — 웹 전용): 목록 탭 검색·태그 바를 아래로 스크롤하면 숨기고 위로 올리면 다시 표시(년·월 헤더가 상단 고정)
    - v1.2.13 (asset — 웹 전용): 설정·백업 상단 설명 문구 삭제, 제목·아이콘·버전 배지 세로 가운데 밸런스 조정
    - v1.2.12 (asset — 웹 전용): 일기 상세 사진(히어로·하단 갤러리) 터치 → 원본 비율 전체 화면 뷰어(1600px/R2 우선 · 좌우 이동 · 두 번 터치/핀치 확대)
    - v1.2.11 (asset — 웹 전용): AI 삽화 429 오류를 무료 등급(limit 0·유료 결제 필요)과 일시 한도(재시도 시간)로 구분해 안내
@@ -73,7 +74,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.13";
+  var APP_VERSION = "1.2.14";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -2558,7 +2559,7 @@
     syncViewBodyClass(name);
     renderView(name);
     /* v1.2.3 — 목록 탭은 내부 스크롤 컨테이너(#listContainer) 기준으로 맨 위에서 시작 */
-    if (name === "list") { var lc = $("#listContainer"); if (lc) { try { lc.scrollTop = 0; } catch (e) {} } }
+    if (name === "list") { showListTools(); var lc = $("#listContainer"); if (lc) { try { lc.scrollTop = 0; } catch (e) {} } }
     window.scrollTo(0, 0);
   }
   function renderView(name) {
@@ -2689,7 +2690,32 @@
     if (cont && prevTop > 0) { try { cont.scrollTop = prevTop; } catch (e) {} }
   }
   /* v1.2.3 — 목록 탭 내부 스크롤 컨테이너(#listContainer)를 맨 위로 (검색·태그 필터 변경 시) */
-  function listScrollToTop() { var c = $("#listContainer"); if (c) { try { c.scrollTop = 0; } catch (e) {} } }
+  function listScrollToTop() { showListTools(); var c = $("#listContainer"); if (c) { try { c.scrollTop = 0; } catch (e) {} } }
+  /* v1.2.14 — 목록 검색·태그 바 숨김: 아래로 스크롤하면 접혀 년·월 헤더부터 보이고,
+     위로 스크롤하거나 맨 위로 돌아오면 다시 나타난다(검색 입력 중에는 숨기지 않음). */
+  var listToolsScroll = { lastTop: 0, anchorTop: 0, ticking: false };
+  function showListTools() {
+    var v = $("#view-list"); if (v) v.classList.remove("tools-hidden");
+    listToolsScroll.anchorTop = listToolsScroll.lastTop;
+  }
+  function bindListToolsScroll() {
+    var c = $("#listContainer"), v = $("#view-list");
+    if (!c || !v) return;
+    c.addEventListener("scroll", function () {
+      if (listToolsScroll.ticking) return;
+      listToolsScroll.ticking = true;
+      requestAnimationFrame(function () {
+        listToolsScroll.ticking = false;
+        var top = Math.max(0, c.scrollTop || 0);
+        listToolsScroll.lastTop = top;
+        var ae = document.activeElement;
+        if (top <= 8 || (ae && ae.id === "listSearch")) { showListTools(); listToolsScroll.anchorTop = top; return; }
+        var delta = top - listToolsScroll.anchorTop;
+        if (delta > 28 && top > 72) { v.classList.add("tools-hidden"); listToolsScroll.anchorTop = top; }
+        else if (delta < -28) { v.classList.remove("tools-hidden"); listToolsScroll.anchorTop = top; }
+      });
+    }, { passive: true });
+  }
   function buildListSide() {
     return '<div class="card side-card side-card-cta"><button class="btn btn-soft btn-sm btn-block" type="button" data-goto-backup="1">백업 · 안전장치 보기</button></div>';
   }
@@ -7356,6 +7382,7 @@
       renderTagChips(); renderListContainer(); listScrollToTop();
     });
     // 목록 컨테이너 (동적)
+    bindListToolsScroll();
     $("#listContainer").addEventListener("click", function (ev) {
       var more = ev.target.closest("[data-list-more]");
       if (more) {
