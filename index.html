@@ -10,7 +10,11 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon-192.png" />
-  <link rel="stylesheet" href="styles.css?v=1.0.1" />
+  <link rel="stylesheet" href="styles.css?v=1.1.0" />
+  <!-- Firebase compat SDK 10.14.1 — 하루투두(harutodo-bf5c7)와 같은 프로젝트·같은 버전(지연 로드, 오프라인에서는 실패해도 앱은 그대로 동작) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js" defer></script>
 </head>
 <body>
   <!-- ===================== 아이콘 스프라이트 ===================== -->
@@ -245,7 +249,7 @@
       <p class="lock-hint" id="lockHint">기기에 등록된 지문으로 잠금을 풀어요. 생체정보는 기기 밖으로 나가지 않아요.</p>
       <div class="lock-platform">
         <span class="lp-chip"><b>PWA</b> WebAuthn 플랫폼 인증</span>
-        <span class="lp-chip"><b>Android APK</b> BiometricPrompt <em>예정</em></span>
+        <span class="lp-chip"><b>Android APK</b> BiometricPrompt <em>DayLogNative</em></span>
       </div>
       <button class="lock-demo-btn" id="lockUnlockBtn" type="button">지문으로 열기 <span>시안용 해제 버튼</span></button>
       <button class="lock-later" id="lockLaterBtn" type="button" hidden>잠금 화면 미리보기 닫기</button>
@@ -259,6 +263,7 @@
 
   <script src="sample-data.js"></script>
   <script src="samples/dayone-sample.js"></script>
-  <script src="app.js?v=1.0.1"></script>
+  <script src="r2-client.js?v=1.1.0"></script>
+  <script src="app.js?v=1.1.0"></script>
 </body>
 </html>

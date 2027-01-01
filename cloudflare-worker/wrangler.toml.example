@@ -1,0 +1,33 @@
+# ============================================================
+# 데이로그(DayLog) Cloudflare Worker — wrangler.toml 예시
+# 이 파일을 wrangler.toml 로 복사한 뒤 <...> 부분만 내 값으로 바꾸세요.
+# 비밀값(R2_SECRET_ACCESS_KEY 등)은 파일에 적지 말고 `wrangler secret put`으로 넣습니다.
+# ============================================================
+name = "daylog-r2-worker"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+FIREBASE_PROJECT_ID = "harutodo-bf5c7"
+R2_ACCOUNT_ID = "<Cloudflare 계정 ID — 대시보드 오른쪽 R2 > Account ID>"
+R2_BUCKET = "daylog-photos"
+# R2 API 토큰의 Access Key ID (비밀이 아니므로 vars에 두어도 되지만 secret 권장)
+R2_ACCESS_KEY_ID = "<R2 API 토큰 Access Key ID>"
+# 앱을 여는 출처만 허용 (GitHub Pages + 로컬 개발 + Android APK WebView)
+ALLOWED_ORIGINS = "https://kig0402.github.io,http://localhost:8080,http://127.0.0.1:8080,capacitor://localhost,https://localhost"
+PRESIGN_TTL = "300"
+# 비워 두면 로그인한 모든 사용자 허용. 내 계정 uid만 허용하려면 uid를 쉼표로 적으세요.
+ALLOWED_UIDS = ""
+
+# R2 버킷 바인딩은 Worker가 S3 API(Presigned URL)만 쓰므로 필수는 아님.
+# (직접 바인딩으로 파일을 읽고 쓰고 싶을 때만 주석을 푸세요.)
+# [[r2_buckets]]
+# binding = "DAYLOG_BUCKET"
+# bucket_name = "daylog-photos"
+
+# 시크릿(파일에 쓰지 말고 터미널에서 한 번씩 실행):
+#   wrangler secret put R2_SECRET_ACCESS_KEY
+#   wrangler secret put R2_ACCESS_KEY_ID
+#   wrangler secret put R2_ACCOUNT_ID
+#   wrangler secret put ALLOWED_UIDS   (선택)

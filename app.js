@@ -1,9 +1,17 @@
 /* ============================================================
-   데이로그(DayLog) v1.0.1 디자인 초안 — app.js
+   데이로그(DayLog) v1.1.0 — app.js
    - 4탭(목록/캘린더/추억/설정·백업) · 작성/상세/휴지통 · 라이트/다크
    - v1.0.1: 기상청(KMA) 날씨 연동·일기별 스냅샷 · 3패널 캘린더 스와이프 · 전체 일기 PDF 내보내기
-   - Cloudflare R2 저장 슬롯(10GB 무료) · 생체인증(지문) 잠금 · Day One JSON 이사 마법사
-   - 시안: 실제 Firebase/R2 연결 없음. 모든 데이터는 브라우저 localStorage에만 저장.
+   - v1.1.0:
+       ① 하루투두 계정 Firebase(harutodo-bf5c7) 실연동 — 이메일/비밀번호(+Google) 로그인,
+          haru_users/{uid}/daylog_entries/{entryId} · daylog_meta/state
+          로그인 전에는 샘플 모드(18편), 로그인 후 실제 내 일기장 모드(샘플 ↔ 실데이터 철저 분리)
+       ② 데이터 보호: IndexedDB 메인 캐시 · setDoc merge + rev/updatedAt 비교 · 충돌 리비전 보관 ·
+          소프트 삭제(deletedAt·30일) · 이전 버전 최대 20건 · 빈 로컬 상태 원격 덮어쓰기 금지
+       ③ 대용량(3,032편+) 최적화: 목록 60편 페이지네이션(더 보기) · Day One 가져오기 청크+진행률 바 ·
+          Firestore writeBatch(450건 단위) + 실패 재시도
+       ④ Android APK BiometricPrompt JS 브리지(window.DayLogNative) + PWA WebAuthn/시안 폴백
+       ⑤ Cloudflare R2 Presigned PUT/GET 클라이언트(r2-client.js) + Worker URL 설정(로컬 폴백 유지)
    ============================================================ */
 (function () {
   "use strict";
@@ -24,11 +32,30 @@
     theme: "light",
     autoBackup: true,
     lastBackup: "2026-12-31T23:12:00+09:00",
-    lock: { biometric: false, relock: "1m" },
+    lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.0.1";
+  var APP_VERSION = "1.1.0";
   var R2_FREE_GB = 10;
+  var LIST_PAGE_SIZE = 60;
+  var MAX_REVISIONS = 20;
+  var IMPORT_CHUNK = 250;        // Day One 일괄 가져오기 청크(200~400)
+  var FB_BATCH_LIMIT = 450;      // Firestore writeBatch 안전 상한(최대 500)
+  var SAMPLE_SCOPE = "sample";
+  /* 하루투두(harutodo-bf5c7)와 같은 Firebase 프로젝트·같은 웹 SDK 설정(읽기 전용 확인) */
+  var FIREBASE_CONFIG = {
+    apiKey: "AIzaSyC2NldXqWXiAXWoekIJBFnNuxy6LJVm_xo",
+    authDomain: "harutodo-bf5c7.firebaseapp.com",
+    projectId: "harutodo-bf5c7",
+    storageBucket: "harutodo-bf5c7.firebasestorage.app",
+    messagingSenderId: "638228683055",
+    appId: "1:638228683055:web:67a7b6f007a54d86d7e9da"
+  };
+  var CLOUD_ENTRIES_COL = "daylog_entries";
+  var CLOUD_META_COL = "daylog_meta";
+  var CLOUD_META_DOC = "state";
+  var CLOUD_PENDING_DEL_KEY = "daylog.cloud.pendingDeletes.v1";
+  var SCOPE_READY_KEY = "daylog.scopeReady.v1.";
 
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
@@ -333,12 +360,14 @@
   /* ---------- 상태 ---------- */
   var state = {
     view: "list",
+    scope: SAMPLE_SCOPE,     // 'sample' | 'real:<uid>' (샘플 ↔ 실제 내 일기장 철저 분리)
     entries: [],
     trash: [],
     revs: {},
     prefs: deepCopy(DEFAULT_PREFS),
     query: "",
     tag: null,
+    listLimit: LIST_PAGE_SIZE, // 목록뷰 초기 60편 + ‘이전 일기 더 보기’
     calMonth: null,          // 'YYYY-MM'
     selectedDate: null,
     dayPanelOpen: false,
@@ -353,34 +382,826 @@
   var today = todayStr();
   var lock = { visible: false, mode: "app", busy: false, hiddenAt: null };
 
-  /* ---------- 저장/불러오기 ---------- */
+  /* ---------- 저장/불러오기: IndexedDB 메인 캐시 + localStorage(설정·초안·폴백) ----------
+     v1.0.1까지 일기·휴지통·리비전을 localStorage(5MB 제한)에 저장했다.
+     v1.1.0부터 일기 데이터는 IndexedDB(daylog-db: entries/trash/revs, 복합키 [scope,id])에
+     보관해 3,032편+도 오프라인에서 즉시 연다. 설정(prefs)·작성 초안·인증키는 작아서 그대로 localStorage. */
+  var IDB_NAME = "daylog-db", IDB_VERSION = 1;
+  var idb = { db: null, ok: false, opening: null };
+  var savedMaps = {};        // scope -> { entries:{id:stamp}, trash:{id:stamp}, revs:{id:fp} }
+  var persistTimer = null, persistRunning = {}, persistAgain = {}, persistChain = {};
+
   function readJSON(key, fallback) {
     try { var raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch (e) { return fallback; }
   }
   function writeJSON(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
-  function loadState() {
-    var e = readJSON(KEYS.entries, null);
-    state.entries = Array.isArray(e) ? e : deepCopy(SAMPLE.entries);
-    var t = readJSON(KEYS.trash, null);
-    state.trash = Array.isArray(t) ? t : [];
-    var r = readJSON(KEYS.revs, null);
-    state.revs = r && typeof r === "object" ? r : {};
-    var p = readJSON(KEYS.prefs, null);
-    state.prefs = Object.assign(deepCopy(DEFAULT_PREFS), p || {});
-    state.prefs.lock = Object.assign({ biometric: false, relock: "1m" }, state.prefs.lock || {});
-    state.draft = readJSON(KEYS.draft, null);
-    today = todayStr();
-    state.memDate = today;
-    state.calMonth = today.slice(0, 7);
-    state.selectedDate = today;
+  function hasOwn(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+
+  function idbOpen() {
+    if (idb.opening) return idb.opening;
+    idb.opening = new Promise(function (resolve) {
+      try {
+        if (!window.indexedDB) { resolve(null); return; }
+        var req = indexedDB.open(IDB_NAME, IDB_VERSION);
+        req.onupgradeneeded = function () {
+          var db = req.result;
+          if (!db.objectStoreNames.contains("entries")) db.createObjectStore("entries", { keyPath: ["scope", "id"] });
+          if (!db.objectStoreNames.contains("trash")) db.createObjectStore("trash", { keyPath: ["scope", "id"] });
+          if (!db.objectStoreNames.contains("revs")) db.createObjectStore("revs", { keyPath: ["scope", "id"] });
+        };
+        req.onsuccess = function () { idb.db = req.result; idb.ok = true; resolve(idb.db); };
+        req.onerror = function () { resolve(null); };
+        req.onblocked = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+    return idb.opening;
   }
+  function idbScopeRange(scope) {
+    try { return IDBKeyRange.bound([scope, ""], [scope, "\uffff"]); } catch (e) { return null; }
+  }
+  function idbLoadScope(scope) {
+    if (!idb.ok) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      try {
+        var range = idbScopeRange(scope);
+        if (!range) { resolve(null); return; }
+        var tx = idb.db.transaction(["entries", "trash", "revs"], "readonly");
+        var out = { entries: [], trash: [], revs: {} };
+        var reqE = tx.objectStore("entries").getAll(range);
+        var reqT = tx.objectStore("trash").getAll(range);
+        var reqR = tx.objectStore("revs").getAll(range);
+        tx.oncomplete = function () {
+          (reqE.result || []).forEach(function (rec) { var e = Object.assign({}, rec); delete e.scope; out.entries.push(e); });
+          (reqT.result || []).forEach(function (rec) { var t = Object.assign({}, rec); delete t.scope; out.trash.push(t); });
+          (reqR.result || []).forEach(function (rec) { out.revs[rec.id] = Array.isArray(rec.revs) ? rec.revs : []; });
+          resolve(out);
+        };
+        tx.onerror = function () { resolve(null); };
+        tx.onabort = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+  }
+  function stampOfEntry(e) {
+    return [e.date || "", e.time || "", e.title || "", String((e.body || "").length), String(e.updatedAt || ""), String(e.rev || 0),
+      (e.tags || []).join(","), String(entryPhotoCount(e)), e.location || "", JSON.stringify(e.weather || null)].join("|");
+  }
+  function stampOfTrash(t) {
+    var e = t.entry || {};
+    return String(t.deletedAt || "") + "|" + String(t.purgeAt || "") + "|" + stampOfEntry(e);
+  }
+  function fpOfRevs(arr) {
+    if (!arr || !arr.length) return "";
+    return String(arr.length) + ":" + arr.map(function (r) { return String(r.savedAt || "") + (r.conflict ? "!" : ""); }).join(",");
+  }
+  function stampsFromLoaded(loaded) {
+    var m = { entries: {}, trash: {}, revs: {} };
+    (loaded.entries || []).forEach(function (e) { m.entries[e.id] = stampOfEntry(e); });
+    (loaded.trash || []).forEach(function (t) { m.trash[t.id] = stampOfTrash(t); });
+    Object.keys(loaded.revs || {}).forEach(function (id) { m.revs[id] = fpOfRevs(loaded.revs[id]); });
+    return m;
+  }
+  function scopeMarked(scope) { try { return localStorage.getItem(SCOPE_READY_KEY + scope) === "1"; } catch (e) { return false; } }
+  function markScope(scope) { try { localStorage.setItem(SCOPE_READY_KEY + scope, "1"); } catch (e) {} }
+  function legacyReadScope(scope) {
+    var base = scope === SAMPLE_SCOPE
+      ? { entries: KEYS.entries, trash: KEYS.trash, revs: KEYS.revs }
+      : { entries: "daylog.entries." + scope, trash: "daylog.trash." + scope, revs: "daylog.revs." + scope };
+    var e = readJSON(base.entries, null), t = readJSON(base.trash, null), r = readJSON(base.revs, null);
+    if (!Array.isArray(e)) return null;
+    return { entries: e, trash: Array.isArray(t) ? t : [], revs: r && typeof r === "object" ? r : {} };
+  }
+  function legacyWriteScope(scope, entries, trash, revs) {
+    var base = scope === SAMPLE_SCOPE
+      ? { entries: KEYS.entries, trash: KEYS.trash, revs: KEYS.revs }
+      : { entries: "daylog.entries." + scope, trash: "daylog.trash." + scope, revs: "daylog.revs." + scope };
+    writeJSON(base.entries, entries); writeJSON(base.trash, trash); writeJSON(base.revs, revs);
+  }
+  function clearLegacySample() {
+    try { localStorage.removeItem(KEYS.entries); localStorage.removeItem(KEYS.trash); localStorage.removeItem(KEYS.revs); } catch (e) {}
+  }
+
+  /* 현재 scope의 state를 IndexedDB에 증분 저장(변경된 레코드만 put/delete). */
+  function flushScope(scope) {
+    if (scope !== state.scope) return Promise.resolve(true);
+    if (!idb.ok) {
+      legacyWriteScope(scope, state.entries, state.trash, state.revs);
+      return Promise.resolve(true);
+    }
+    if (persistRunning[scope]) { persistAgain[scope] = true; return persistRunning[scope]; }
+    var prev = savedMaps[scope] || (savedMaps[scope] = { entries: {}, trash: {}, revs: {} });
+    var next = { entries: {}, trash: {}, revs: {} };
+    var putE = [], delE = [], putT = [], delT = [], putR = [], delR = [];
+    state.entries.forEach(function (e) {
+      var st = stampOfEntry(e);
+      next.entries[e.id] = st;
+      if (prev.entries[e.id] !== st) putE.push(e);
+    });
+    Object.keys(prev.entries).forEach(function (id) { if (!hasOwn(next.entries, id)) delE.push(id); });
+    state.trash.forEach(function (t) {
+      var st = stampOfTrash(t);
+      next.trash[t.id] = st;
+      if (prev.trash[t.id] !== st) putT.push(t);
+    });
+    Object.keys(prev.trash).forEach(function (id) { if (!hasOwn(next.trash, id)) delT.push(id); });
+    Object.keys(state.revs || {}).forEach(function (id) {
+      var arr = state.revs[id];
+      if (!arr || !arr.length) return;
+      var fp = fpOfRevs(arr);
+      next.revs[id] = fp;
+      if (prev.revs[id] !== fp) putR.push({ id: id, revs: arr });
+    });
+    Object.keys(prev.revs).forEach(function (id) { if (!hasOwn(next.revs, id)) delR.push(id); });
+
+    var p = new Promise(function (resolve) {
+      try {
+        var tx = idb.db.transaction(["entries", "trash", "revs"], "readwrite");
+        var osE = tx.objectStore("entries"), osT = tx.objectStore("trash"), osR = tx.objectStore("revs");
+        putE.forEach(function (e) { osE.put(Object.assign({}, e, { scope: scope })); });
+        delE.forEach(function (id) { osE.delete([scope, id]); });
+        putT.forEach(function (t) { osT.put(Object.assign({}, t, { scope: scope })); });
+        delT.forEach(function (id) { osT.delete([scope, id]); });
+        putR.forEach(function (r) { osR.put({ scope: scope, id: r.id, revs: r.revs }); });
+        delR.forEach(function (id) { osR.delete([scope, id]); });
+        tx.oncomplete = function () { savedMaps[scope] = next; resolve(true); };
+        tx.onerror = function () { resolve(false); };
+        tx.onabort = function () { resolve(false); };
+      } catch (e) { resolve(false); }
+    }).then(function (done) {
+      persistRunning[scope] = null;
+      if (persistAgain[scope]) { persistAgain[scope] = false; return flushScope(scope); }
+      return done;
+    });
+    persistRunning[scope] = p;
+    persistChain[scope] = p;
+    return p;
+  }
+
+  function loadState() {
+    return idbOpen().then(function () {
+      var scope = SAMPLE_SCOPE;
+      state.scope = scope;
+      var p = readJSON(KEYS.prefs, null);
+      state.prefs = Object.assign(deepCopy(DEFAULT_PREFS), p || {});
+      state.prefs.lock = Object.assign({ biometric: false, relock: "1m", credentialId: "" }, state.prefs.lock || {});
+      state.draft = readJSON(KEYS.draft, null);
+      today = todayStr();
+      state.memDate = today;
+      state.calMonth = today.slice(0, 7);
+      state.selectedDate = today;
+      state.listLimit = LIST_PAGE_SIZE;
+      return idbLoadScope(scope).then(function (loaded) {
+        if (loaded && (loaded.entries.length || loaded.trash.length || Object.keys(loaded.revs).length || scopeMarked(scope))) {
+          state.entries = loaded.entries; state.trash = loaded.trash; state.revs = loaded.revs;
+          savedMaps[scope] = stampsFromLoaded(loaded);
+          markScope(scope);
+          if (loaded.entries.length || loaded.trash.length) clearLegacySample();
+          return;
+        }
+        var legacy = legacyReadScope(scope);
+        if (legacy) {
+          state.entries = legacy.entries; state.trash = legacy.trash; state.revs = legacy.revs;
+          savedMaps[scope] = { entries: {}, trash: {}, revs: {} };
+          markScope(scope);
+          return flushScope(scope).then(function () { if (idb.ok) clearLegacySample(); });
+        }
+        state.entries = deepCopy(SAMPLE.entries); state.trash = []; state.revs = {};
+        savedMaps[scope] = { entries: {}, trash: {}, revs: {} };
+        markScope(scope);
+        return flushScope(scope);
+      });
+    });
+  }
+
+  /* scope 전환(샘플 ↔ 실제 내 일기장). 전환 전 현재 scope를 반드시 저장한다. */
+  function switchScope(newScope) {
+    return persistNow().then(function () {
+      state.scope = newScope;
+      state.listLimit = LIST_PAGE_SIZE;
+      state.query = ""; state.tag = null;
+      return idbLoadScope(newScope).then(function (loaded) {
+        if (loaded && (loaded.entries.length || loaded.trash.length || Object.keys(loaded.revs).length || scopeMarked(newScope))) {
+          state.entries = loaded.entries; state.trash = loaded.trash; state.revs = loaded.revs;
+          savedMaps[newScope] = stampsFromLoaded(loaded);
+          markScope(newScope);
+        } else {
+          state.entries = []; state.trash = []; state.revs = {};
+          savedMaps[newScope] = { entries: {}, trash: {}, revs: {} };
+          markScope(newScope);
+        }
+        var inp = $("#listSearch"); if (inp) inp.value = "";
+        var sc = $("#searchClear"); if (sc) sc.hidden = true;
+        renderAll();
+      });
+    });
+  }
+
   function persistAll() {
-    writeJSON(KEYS.entries, state.entries);
-    writeJSON(KEYS.trash, state.trash);
-    writeJSON(KEYS.revs, state.revs);
-    writeJSON(KEYS.prefs, state.prefs);
+    var scope = state.scope;
+    persistPrefs();
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(function () { persistTimer = null; flushScope(scope); }, 70);
+    scheduleCloudPush();
+  }
+  function persistNow() {
+    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+    return flushScope(state.scope);
   }
   function persistPrefs() { writeJSON(KEYS.prefs, state.prefs); }
+
+  /* ============================================================
+     Firebase 실연동 (하루투두 harutodo-bf5c7 · 읽기 전용 설정 확인)
+     - 경로: haru_users/{uid}/daylog_entries/{entryId} · daylog_meta/state
+     - 로그인 전에는 샘플 모드(scope='sample')로만 동작하고 샘플은 절대 업로드하지 않는다.
+     - 모든 쓰기는 setDoc(..., {merge:true}) + rev/updatedAt 비교. 원격이 더 최신이면
+       덮어쓰지 않고 그 원격 내용을 ‘충돌 리비전’으로 로컬에 보관한다.
+     - 삭제는 소프트 삭제(deletedAt·30일 휴지통)로만 동기화하고, 영구 삭제만 deleteDoc.
+     - 빈 로컬 상태는 원격 문서를 절대 덮어쓰거나 삭제하지 않는다.
+     ============================================================ */
+  var cloud = {
+    sdk: false, initTried: false, sdkWait: 0,
+    app: null, auth: null, db: null, user: null,
+    status: "signed-out",   // signed-out | signing-in | syncing | synced | error | sdk-unavailable
+    error: "", lastSyncAt: 0, lastPullAt: 0,
+    syncing: false, pulling: false, pushQueued: false, pushTimer: null,
+    synced: {},             // uid -> { entryId: payloadHash }
+    remote: {},             // entryId -> { rev, updatedAt, deletedAt }
+    conflicts: 0, lastResult: null, pushSkippedEmpty: false, bulkRetries: 0, bulkBusy: false,
+    pullTimer: null, r2Status: "", r2Info: "", r2Error: ""
+  };
+
+  function hasFirebaseSdk() {
+    return !!(window.firebase && window.firebase.auth && window.firebase.firestore);
+  }
+  function cloudInit() {
+    if (cloud.initTried) return;
+    cloud.initTried = true;
+    waitForFirebaseSdk(0);
+  }
+  function waitForFirebaseSdk(attempt) {
+    if (hasFirebaseSdk()) { setupFirebase(); return; }
+    if (attempt < 20) {
+      cloud.sdkWait = setTimeout(function () { waitForFirebaseSdk(attempt + 1); }, 250);
+    } else {
+      cloud.sdk = false;
+      cloud.status = cloud.user ? cloud.status : "sdk-unavailable";
+      refreshAccountUI();
+    }
+  }
+  function setupFirebase() {
+    if (cloud.auth) return;
+    try {
+      cloud.app = (window.firebase.apps && window.firebase.apps.length) ? window.firebase.app() : window.firebase.initializeApp(FIREBASE_CONFIG);
+      cloud.auth = window.firebase.auth();
+      cloud.db = window.firebase.firestore ? window.firebase.firestore() : null;
+      cloud.sdk = true;
+      cloud.auth.onAuthStateChanged(function (user) {
+        if (user) onCloudSignedIn(user);
+        else onCloudSignedOut();
+      });
+    } catch (e) {
+      cloud.sdk = false; cloud.error = (e && e.message) || String(e);
+      refreshAccountUI();
+    }
+  }
+  function firebaseErrorMsg(err) {
+    var code = String((err && err.code) || "");
+    if (code.indexOf("invalid-credential") >= 0 || code.indexOf("wrong-password") >= 0 || code.indexOf("user-not-found") >= 0) return "이메일 또는 비밀번호가 올바르지 않아요.";
+    if (code.indexOf("email-already-in-use") >= 0) return "이미 가입된 이메일이에요. [로그인]을 눌러 주세요.";
+    if (code.indexOf("weak-password") >= 0) return "비밀번호는 6자 이상으로 정해 주세요.";
+    if (code.indexOf("invalid-email") >= 0) return "올바른 이메일 형식을 입력해 주세요.";
+    if (code.indexOf("network-request-failed") >= 0) return "Firebase 서버에 연결하지 못했어요. 네트워크를 확인해 주세요.";
+    if (code.indexOf("operation-not-allowed") >= 0) return "이 프로젝트에서는 지금 이 로그인 방식이 꺼져 있어요. 이메일·비밀번호로 로그인해 주세요.";
+    if (code.indexOf("popup-closed") >= 0 || code.indexOf("cancelled-popup") >= 0) return "Google 로그인 창이 닫혔어요.";
+    return (err && err.message) || "Firebase 로그인 중 오류가 발생했어요.";
+  }
+  function cloudRealScope() { return cloud.user ? ("real:" + cloud.user.uid) : null; }
+  function isRealScope() { return state.scope !== SAMPLE_SCOPE; }
+  function isSampleEntry(e) {
+    if (!e) return true;
+    if (e.sample === true || e.demo === true) return true;
+    var id = String(e.id || "");
+    return id.indexOf("sample-") === 0;
+  }
+  function fbDocId(id) { return String(id || "").replace(/[\/.#$\[\]]/g, "_"); }
+  function fbUserRef() { return cloud.db.collection("haru_users").doc(cloud.user.uid); }
+  function fbEntriesCol() { return fbUserRef().collection(CLOUD_ENTRIES_COL); }
+
+  function cloudPendingDeletes(uid) {
+    var all = readJSON(CLOUD_PENDING_DEL_KEY, {}) || {};
+    var list = all[uid];
+    return Array.isArray(list) ? list.slice() : [];
+  }
+  function cloudSetPendingDeletes(uid, list) {
+    var all = readJSON(CLOUD_PENDING_DEL_KEY, {}) || {};
+    if (list && list.length) all[uid] = list; else delete all[uid];
+    writeJSON(CLOUD_PENDING_DEL_KEY, all);
+  }
+  /* 영구 삭제만 원격 deleteDoc 대상. 삭제 의사를 명시적으로 기록해 빈 로컬 상태와 구분한다. */
+  function cloudQueueDelete(entryId) {
+    if (!entryId) return;
+    if (!cloud.user || state.scope !== cloudRealScope()) return;
+    var uid = cloud.user.uid;
+    var list = cloudPendingDeletes(uid);
+    if (list.indexOf(entryId) < 0) list.push(entryId);
+    cloudSetPendingDeletes(uid, list);
+    scheduleCloudPush();
+  }
+
+  function cloudWeather(w) {
+    if (!w || typeof w !== "object") return null;
+    var s = weatherSnapshot(w) || w;
+    return cleanUndefined({ icon: s.icon || "", temp: (s.temp === undefined ? null : s.temp), label: s.label || "", text: s.text || "", source: s.source || "", fetchedAt: s.fetchedAt || "" });
+  }
+  function cleanUndefined(v) {
+    if (v === undefined) return null;
+    if (v === null) return null;
+    if (Array.isArray(v)) return v.map(cleanUndefined);
+    if (typeof v === "object") {
+      var o = {};
+      Object.keys(v).forEach(function (k) { var x = cleanUndefined(v[k]); if (x !== undefined) o[k] = x; });
+      return o;
+    }
+    if (typeof v === "number" && !isFinite(v)) return null;
+    return v;
+  }
+  /* Firestore 문서에는 사진 원본(dataURL)을 절대 넣지 않는다(1MB 문서 제한·용량 보호).
+     로컬 사진은 IndexedDB/R2에만 두고, 원격에는 ref/r2Key/메타만 보관한다. */
+  function cloudPhotos(photos) {
+    return (photos || []).map(function (p) {
+      if (typeof p === "string") return { ref: p };
+      if (!p || typeof p !== "object") return null;
+      var o = {};
+      if (p.r2Key) o.r2Key = String(p.r2Key);
+      if (p.orig) o.ref = String(p.orig);
+      if (!o.ref && !o.r2Key) {
+        if (typeof p.src === "string" && p.src.indexOf("data:") !== 0 && p.src.length < 600) o.src = p.src;
+        else o.localOnly = true; // 원본은 이 기기(IndexedDB)에만 있음
+      }
+      if (p.alt) o.alt = String(p.alt).slice(0, 200);
+      if (p.badge) o.badge = String(p.badge).slice(0, 40);
+      return o;
+    }).filter(Boolean);
+  }
+  function cloudSerializeEntry(e, deletedAt, purgeAt) {
+    return cleanUndefined({
+      id: e.id, uuid: e.uuid || null, source: e.source || "daylog",
+      date: e.date, time: e.time || "", title: e.title || "", body: e.body || "", location: e.location || "",
+      weather: e.weather ? cloudWeather(e.weather) : null,
+      tags: (e.tags || []).slice(0, 30),
+      photos: cloudPhotos(e.photos),
+      photoRefs: Number(e.photoRefs) || 0,
+      createdAt: e.createdAt || null, updatedAt: e.updatedAt || null,
+      rev: Math.max(1, Number(e.rev) || 1),
+      deletedAt: deletedAt || null, purgeAt: purgeAt || null,
+      sample: false
+    });
+  }
+  function cloudDocToEntry(docId, rd) {
+    if (!rd || !rd.id && !rd.date) return null;
+    var extraRefs = 0;
+    var photos = [];
+    (Array.isArray(rd.photos) ? rd.photos : []).forEach(function (p) {
+      if (typeof p === "string") { photos.push(p); return; }
+      if (!p || typeof p !== "object") return;
+      if (p.ref) { photos.push(p.ref); return; }
+      if (p.src) { photos.push({ src: p.src, alt: p.alt || "사진", badge: p.badge || "" }); return; }
+      if (p.r2Key) { photos.push({ r2Key: p.r2Key, alt: p.alt || "사진", badge: p.badge || "" }); return; }
+      extraRefs++;
+    });
+    return {
+      id: rd.id || docId, uuid: rd.uuid || null, source: rd.source || "daylog",
+      date: rd.date, time: rd.time || "", title: rd.title || "", body: rd.body || "", location: rd.location || "",
+      weather: rd.weather || null, tags: Array.isArray(rd.tags) ? rd.tags.slice() : [],
+      photos: photos, photoRefs: (Number(rd.photoRefs) || 0) + extraRefs,
+      createdAt: rd.createdAt || null, updatedAt: rd.updatedAt || null,
+      rev: Number(rd.rev) || 0
+    };
+  }
+  function entryContentSignature(e) {
+    return JSON.stringify([e.date, e.time, e.title, e.body, e.location, e.tags || [], e.weather || null, cloudPhotos(e.photos)]);
+  }
+  function snapshotOfEntry(e, extra) {
+    return Object.assign({
+      title: e.title, body: e.body, date: e.date, time: e.time, location: e.location,
+      weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []),
+      savedAt: e.updatedAt || new Date().toISOString()
+    }, extra || {});
+  }
+  function pushRevisionSnapshot(entryId, snap) {
+    var arr = (state.revs[entryId] || []).slice();
+    arr.push(snap);
+    state.revs[entryId] = arr.slice(-MAX_REVISIONS);
+  }
+  function recordConflictRevision(localEntry, remoteDoc) {
+    var remoteEntry = cloudDocToEntry(localEntry.id, remoteDoc);
+    if (!remoteEntry) return;
+    var snap = snapshotOfEntry(remoteEntry, {
+      savedAt: remoteDoc.updatedAt || new Date().toISOString(),
+      conflict: true, note: "원격이 더 최신 · 덮어쓰지 않고 충돌 리비전으로 보관", remoteRev: Number(remoteDoc.rev) || 0
+    });
+    pushRevisionSnapshot(localEntry.id, snap);
+    cloud.conflicts++;
+  }
+
+  /* ---------- 로그인 상태 전환 ---------- */
+  function onCloudSignedIn(user) {
+    var wasUser = cloud.user && cloud.user.uid === user.uid;
+    cloud.user = { uid: user.uid, email: user.email || "", displayName: user.displayName || "" };
+    cloud.sdk = true;
+    if (!cloud.synced[user.uid]) cloud.synced[user.uid] = {};
+    if (wasUser && state.scope === cloudRealScope()) { refreshAccountUI(); return; }
+    cloud.status = "syncing";
+    cloud.error = "";
+    cloud.conflicts = 0;
+    cloud.remote = {};
+    refreshAccountUI();
+    switchScope("real:" + user.uid).then(function () {
+      return pullFromCloud(true);
+    }).then(function (res) {
+      cloud.status = "synced";
+      cloud.lastSyncAt = Date.now();
+      cloud.lastPullAt = Date.now();
+      refreshAccountUI();
+      updateChrome();
+      if (res && res.ok) {
+        var msg = "실제 내 일기장으로 연결했어요 · 원격에서 " + ((res.added || 0) + (res.updated || 0)) + "편 반영";
+        if (res.remoteCount === 0) msg = "실제 내 일기장으로 연결했어요 · 아직 Firebase에 저장된 일기가 없어요";
+        toast(msg, { icon: "cloud", type: "ok", duration: 4200 });
+      }
+      scheduleCloudPush();
+    }).catch(function (e) {
+      cloud.status = "error"; cloud.error = (e && e.message) || String(e); refreshAccountUI();
+    });
+  }
+  function onCloudSignedOut() {
+    var had = !!cloud.user;
+    cloud.user = null;
+    cloud.status = "signed-out";
+    cloud.error = "";
+    cloud.conflicts = 0;
+    cloud.remote = {};
+    if (state.scope !== SAMPLE_SCOPE) {
+      switchScope(SAMPLE_SCOPE).then(function () {
+        refreshAccountUI(); updateChrome();
+        if (had) toast("로그아웃했어요 · 샘플 모드로 돌아왔어요 (실제 일기장은 이 기기에 그대로 보관)", { icon: "cloud", duration: 4200 });
+      });
+    } else {
+      refreshAccountUI(); updateChrome();
+    }
+  }
+  function cloudSignInEmail(email, pw) {
+    if (!cloud.auth) {
+      if (hasFirebaseSdk()) setupFirebase();
+      else { initFirebaseRetry(); }
+      if (!cloud.auth) { toast("Firebase를 불러오는 중이에요 · 잠시 후 다시 눌러 주세요" + (navigator.onLine === false ? " (오프라인)" : ""), { type: "warn", icon: "info" }); return; }
+    }
+    var em = String(email || "").trim();
+    if (!em || !pw) { toast("이메일과 비밀번호를 입력해 주세요", { type: "warn", icon: "info" }); return; }
+    cloud.status = "signing-in"; cloud.error = ""; refreshAccountUI();
+    cloud.auth.signInWithEmailAndPassword(em, pw).then(function () {
+      cloud.status = "syncing"; refreshAccountUI();
+    }).catch(function (e) {
+      cloud.status = "signed-out"; cloud.error = firebaseErrorMsg(e); refreshAccountUI();
+      toast(cloud.error, { type: "warn", icon: "info" });
+    });
+  }
+  function cloudSignUpEmail(email, pw) {
+    if (!cloud.auth) { if (hasFirebaseSdk()) setupFirebase(); else initFirebaseRetry(); }
+    if (!cloud.auth) { toast("Firebase를 불러오지 못했어요 · 네트워크를 확인해 주세요", { type: "warn", icon: "info" }); return; }
+    var em = String(email || "").trim();
+    if (!em || String(pw || "").length < 6) { toast("이메일과 6자 이상의 비밀번호를 입력해 주세요", { type: "warn", icon: "info" }); return; }
+    cloud.status = "signing-in"; cloud.error = ""; refreshAccountUI();
+    cloud.auth.createUserWithEmailAndPassword(em, pw).then(function () {
+      cloud.status = "syncing"; refreshAccountUI();
+    }).catch(function (e) {
+      cloud.status = "signed-out"; cloud.error = firebaseErrorMsg(e); refreshAccountUI();
+      toast(cloud.error, { type: "warn", icon: "info" });
+    });
+  }
+  function cloudSignInGoogle() {
+    if (!cloud.auth) { if (hasFirebaseSdk()) setupFirebase(); else initFirebaseRetry(); }
+    if (!cloud.auth || typeof cloud.auth.signInWithPopup !== "function") { toast("Firebase를 불러오지 못했어요 · 네트워크를 확인해 주세요", { type: "warn", icon: "info" }); return; }
+    var provider = cloud.GoogleAuthProvider ? new cloud.GoogleAuthProvider() : (window.firebase.auth.GoogleAuthProvider ? new window.firebase.auth.GoogleAuthProvider() : null);
+    if (!provider) { toast("Google 로그인을 준비하지 못했어요 · 이메일·비밀번호로 로그인해 주세요", { type: "warn", icon: "info" }); return; }
+    cloud.status = "signing-in"; cloud.error = ""; refreshAccountUI();
+    cloud.auth.signInWithPopup(provider).then(function () {
+      cloud.status = "syncing"; refreshAccountUI();
+    }).catch(function (e) {
+      cloud.status = "signed-out"; cloud.error = firebaseErrorMsg(e); refreshAccountUI();
+      toast(cloud.error, { type: "warn", icon: "info" });
+    });
+  }
+  function initFirebaseRetry() {
+    if (hasFirebaseSdk()) { setupFirebase(); return; }
+    cloud.initTried = true;
+    waitForFirebaseSdk(0);
+  }
+  function cloudSignOut() {
+    if (!cloud.auth) return;
+    cloud.auth.signOut().catch(function (e) { toast(firebaseErrorMsg(e), { type: "warn", icon: "info" }); });
+  }
+
+  /* ---------- 원격 → 로컬 병합(무손실) ---------- */
+  function pullFromCloud(force) {
+    if (!cloud.db || !cloud.user) return Promise.resolve({ ok: false, reason: "no-user" });
+    var uid = cloud.user.uid;
+    if (state.scope !== "real:" + uid) return Promise.resolve({ ok: false, reason: "scope" });
+    if (cloud.pulling) return Promise.resolve({ ok: false, reason: "busy" });
+    cloud.pulling = true;
+    var col = fbEntriesCol();
+    return Promise.resolve(col.get({ source: "server" })).catch(function () { return col.get(); }).then(function (snap) {
+      var remote = {};
+      snap.forEach(function (doc) { remote[doc.id] = doc.data(); });
+      var remoteCount = Object.keys(remote).length;
+      var nowIso = new Date().toISOString();
+      var byEntryId = {};
+      state.entries.forEach(function (e, i) { byEntryId[e.id] = { where: "entries", idx: i }; });
+      state.trash.forEach(function (t, i) { if (t.entry && t.entry.id) byEntryId[t.entry.id] = { where: "trash", idx: i }; });
+      var added = 0, updated = 0, localNewer = 0, conflictSnaps = 0;
+      Object.keys(remote).forEach(function (docId) {
+        var rd = remote[docId];
+        var re = cloudDocToEntry(docId, rd);
+        if (!re || !re.id) return;
+        var id = re.id;
+        var remoteRev = Number(rd.rev) || 0;
+        var isDeleted = !!rd.deletedAt;
+        var loc = byEntryId[id];
+        var localEntry = loc ? (loc.where === "entries" ? state.entries[loc.idx] : state.trash[loc.idx].entry) : null;
+        if (localEntry) {
+          var localRev = Number(localEntry.rev) || 0;
+          var remoteNewer = remoteRev > localRev || (remoteRev === localRev && String(rd.updatedAt || "") > String(localEntry.updatedAt || ""));
+          if (remoteNewer) {
+            if (entryContentSignature(localEntry) !== entryContentSignature(re)) {
+              pushRevisionSnapshot(id, snapshotOfEntry(localEntry, { savedAt: localEntry.updatedAt || nowIso, conflict: true, note: "원격 최신 버전으로 갱신하며 로컬 버전을 충돌 리비전으로 보관" }));
+              conflictSnaps++;
+            }
+            re.baseRev = remoteRev; re.rev = remoteRev;
+            if (isDeleted) {
+              if (loc.where === "entries") state.entries.splice(loc.idx, 1);
+              var tItem = { id: "tr-" + fbDocId(id), entry: re, deletedAt: rd.deletedAt || nowIso, purgeAt: rd.purgeAt || new Date(Date.now() + 30 * 86400000).toISOString() };
+              removeTrashByEntryId(id);
+              state.trash.unshift(tItem);
+              delete byEntryId[id]; byEntryId[id] = { where: "trash", idx: 0 };
+              // splice로 밀린 인덱스 보정
+              reindexLocalRefs(byEntryId);
+            } else {
+              if (loc.where === "trash") { state.trash.splice(loc.idx, 1); reindexLocalRefs(byEntryId); }
+              var existingIdx = state.entries.findIndex(function (x) { return x.id === id; });
+              if (existingIdx >= 0) state.entries[existingIdx] = re; else state.entries.push(re);
+              byEntryId[id] = { where: "entries", idx: state.entries.findIndex(function (x) { return x.id === id; }) };
+            }
+            updated++;
+          } else {
+            localEntry.baseRev = remoteRev;
+            if (localRev > remoteRev) localNewer++;
+          }
+        } else {
+          if (isDeleted) {
+            if (!state.trash.some(function (t) { return t.entry && t.entry.id === id; })) {
+              var tNew = { id: "tr-" + fbDocId(id), entry: Object.assign(re, { rev: remoteRev, baseRev: remoteRev }), deletedAt: rd.deletedAt || nowIso, purgeAt: rd.purgeAt || new Date(Date.now() + 30 * 86400000).toISOString() };
+              state.trash.unshift(tNew);
+            }
+          } else {
+            re.rev = Math.max(1, remoteRev); re.baseRev = remoteRev;
+            state.entries.push(re);
+            byEntryId[id] = { where: "entries", idx: state.entries.length - 1 };
+          }
+          added++;
+        }
+        cloud.remote[id] = { rev: remoteRev, updatedAt: rd.updatedAt || "", deletedAt: rd.deletedAt || null };
+        /* 방금 병합한 로컬 상태가 원격과 같으면 synced 해시를 채워 불필요한 재업로드를 막는다. */
+        var curActive = state.entries.find(function (x) { return x.id === id; });
+        var curTrashItem = state.trash.find(function (t) { return t.entry && t.entry.id === id; });
+        var curEntry = curActive || (curTrashItem && curTrashItem.entry);
+        var localWasNewer = !!(localEntry && (Number(localEntry.rev) || 0) > remoteRev);
+        if (curEntry && !localWasNewer) {
+          if (!cloud.synced[uid]) cloud.synced[uid] = {};
+          cloud.synced[uid][id] = JSON.stringify(cloudSerializeEntry(curEntry, curTrashItem ? (curTrashItem.deletedAt || null) : null, curTrashItem ? (curTrashItem.purgeAt || null) : null));
+        }
+      });
+      // 원격에 없는 로컬 항목은 그대로 두고(무손실) push에서 올린다. 원격이 비었어도 로컬을 지우지 않는다.
+      if (added || updated) { renderAll(); }
+      if (conflictSnaps) toast("원격에 더 최신 일기가 " + conflictSnaps + "편 있어 반영하고, 내 버전은 충돌 리비전으로 보관했어요", { icon: "history", duration: 5200 });
+      return persistNow().then(function () {
+        cloud.lastPullAt = Date.now();
+        refreshAccountUI();
+        return { ok: true, added: added, updated: updated, remoteCount: remoteCount, localNewer: localNewer, conflictSnaps: conflictSnaps };
+      });
+    }).catch(function (e) {
+      cloud.error = (e && e.message) || String(e);
+      refreshAccountUI();
+      return { ok: false, error: cloud.error };
+    }).then(function (res) { cloud.pulling = false; return res; });
+  }
+  function removeTrashByEntryId(entryId) {
+    for (var i = state.trash.length - 1; i >= 0; i--) {
+      if (state.trash[i].entry && state.trash[i].entry.id === entryId) state.trash.splice(i, 1);
+    }
+  }
+  function reindexLocalRefs(map) {
+    Object.keys(map).forEach(function (id) {
+      var r = map[id];
+      if (r.where === "entries") r.idx = state.entries.findIndex(function (x) { return x.id === id; });
+      else r.idx = state.trash.findIndex(function (t) { return t.entry && t.entry.id === id; });
+      if (r.idx < 0) delete map[id];
+    });
+  }
+
+  /* ---------- 로컬 → 원격 푸시 (rev 가드 + setDoc merge) ---------- */
+  function scheduleCloudPush(delay) {
+    if (!cloud.user || !cloud.db) return;
+    if (state.scope !== cloudRealScope()) return;
+    if (cloud.bulkBusy) return;
+    if (cloud.pushTimer) clearTimeout(cloud.pushTimer);
+    cloud.pushTimer = setTimeout(function () { cloud.pushTimer = null; cloudPush(); }, typeof delay === "number" ? delay : 700);
+  }
+  function cloudPush() {
+    if (!cloud.user || !cloud.db) return Promise.resolve({ ok: false, reason: "no-user" });
+    var uid = cloud.user.uid;
+    if (state.scope !== "real:" + uid) return Promise.resolve({ ok: false, reason: "scope" });
+    if (cloud.bulkBusy) return Promise.resolve({ ok: false, reason: "bulk-busy" });
+    if (cloud.syncing) { cloud.pushQueued = true; return Promise.resolve({ ok: false, reason: "busy" }); }
+    var pendingDel = cloudPendingDeletes(uid);
+    /* 안전 가드: 빈 로컬 상태는 원격 문서를 절대 덮어쓰거나 삭제하지 않는다. */
+    if (state.entries.length === 0 && state.trash.length === 0 && pendingDel.length === 0) {
+      cloud.pushSkippedEmpty = true;
+      return Promise.resolve({ ok: true, skipped: "empty-local", written: 0, deleted: 0 });
+    }
+    cloud.syncing = true;
+    cloud.status = "syncing";
+    cloud.error = "";
+    refreshAccountUI();
+    var result = { ok: true, written: 0, conflicts: 0, deleted: 0, skippedSample: 0 };
+    var writes = [];
+    var nowIso = new Date().toISOString();
+    var seen = {};
+    state.entries.forEach(function (e) {
+      if (isSampleEntry(e)) { result.skippedSample++; return; }
+      seen[e.id] = 1;
+      var payload = cloudSerializeEntry(e, null, null);
+      var hash = JSON.stringify(payload);
+      if (cloud.synced[uid] && cloud.synced[uid][e.id] === hash) return;
+      writes.push({ id: e.id, entry: e, payload: payload, hash: hash });
+    });
+    state.trash.forEach(function (t) {
+      var e = t.entry; if (!e || !e.id) return;
+      if (isSampleEntry(e)) { result.skippedSample++; return; }
+      if (seen[e.id]) return;
+      var payload = cloudSerializeEntry(e, t.deletedAt || nowIso, t.purgeAt || new Date(Date.now() + 30 * 86400000).toISOString());
+      var hash = JSON.stringify(payload);
+      if (cloud.synced[uid] && cloud.synced[uid][e.id] === hash) return;
+      writes.push({ id: e.id, entry: e, payload: payload, hash: hash });
+    });
+    var chain = Promise.resolve();
+    writes.forEach(function (w) {
+      chain = chain.then(function () {
+        var ref = fbEntriesCol().doc(fbDocId(w.id));
+        return Promise.resolve(ref.get()).then(function (ds) {
+          var exists = !!(ds && ds.exists);
+          var rd = exists ? ds.data() : null;
+          var remoteRev = exists ? (Number(rd.rev) || 0) : 0;
+          var baseRev = Number(w.entry.baseRev) || 0;
+          if (exists && remoteRev > baseRev && String(rd.updatedAt || "") !== String(w.entry.updatedAt || "")) {
+            /* 원격이 더 최신 → 덮어쓰지 않고 충돌 리비전으로 보관 */
+            recordConflictRevision(w.entry, rd);
+            result.conflicts++;
+            if (!cloud.synced[uid]) cloud.synced[uid] = {};
+            cloud.synced[uid][w.id] = w.hash; // 같은 충돌로 무한 재시도하지 않음
+            return null;
+          }
+          return Promise.resolve(ref.set(w.payload, { merge: true })).then(function () {
+            if (!cloud.synced[uid]) cloud.synced[uid] = {};
+            cloud.synced[uid][w.id] = w.hash;
+            w.entry.baseRev = w.payload.rev;
+            cloud.remote[w.id] = { rev: w.payload.rev, updatedAt: w.payload.updatedAt, deletedAt: w.payload.deletedAt };
+            result.written++;
+          });
+        });
+      });
+    });
+    chain = chain.then(function () {
+      var delChain = Promise.resolve();
+      pendingDel.forEach(function (id) {
+        delChain = delChain.then(function () {
+          return Promise.resolve(fbEntriesCol().doc(fbDocId(id)).delete()).then(function () {
+            if (cloud.synced[uid]) delete cloud.synced[uid][id];
+            delete cloud.remote[id];
+            cloudSetPendingDeletes(uid, cloudPendingDeletes(uid).filter(function (x) { return x !== id; }));
+            result.deleted++;
+          });
+        });
+      });
+      return delChain;
+    }).then(function () {
+      return writeCloudMeta();
+    }).then(function () {
+      cloud.status = "synced";
+      cloud.lastSyncAt = Date.now();
+      cloud.lastResult = result;
+      cloud.pushSkippedEmpty = false;
+      if (!cloud.error) cloud.error = "";
+      return persistNow();
+    }).then(function () {
+      if (result.conflicts) {
+        renderAll();
+        toast("원격에 더 최신 일기가 " + result.conflicts + "편 있어 덮어쓰지 않았어요 · 충돌 리비전으로 보관했어요", { icon: "history", duration: 5200 });
+      }
+      return result;
+    }).catch(function (e) {
+      cloud.status = "error";
+      cloud.error = (e && e.message) || String(e);
+      result.ok = false; result.error = cloud.error;
+      return result;
+    }).then(function (r) {
+      cloud.syncing = false;
+      refreshAccountUI();
+      if (cloud.pushQueued) { cloud.pushQueued = false; scheduleCloudPush(400); }
+      return r;
+    });
+    return chain;
+  }
+  function writeCloudMeta() {
+    if (!cloud.db || !cloud.user) return Promise.resolve();
+    try {
+      return Promise.resolve(fbUserRef().collection(CLOUD_META_COL).doc(CLOUD_META_DOC).set({
+        app: "DayLog", appVersion: APP_VERSION, schema: 1,
+        entryCount: state.entries.length, trashCount: state.trash.length,
+        updatedAt: new Date().toISOString()
+      }, { merge: true })).catch(function () { return null; });
+    } catch (e) { return Promise.resolve(); }
+  }
+  function manualCloudSync() {
+    if (!cloud.user) { toast("먼저 하루투두 계정으로 로그인해 주세요", { type: "warn", icon: "info" }); return; }
+    cloud.status = "syncing"; refreshAccountUI();
+    return pullFromCloud(true).then(function (pr) {
+      return cloudPush().then(function (wr) {
+        cloud.status = (wr && wr.ok) ? "synced" : (cloud.status || "error"); cloud.lastSyncAt = Date.now();
+        refreshAccountUI(); updateChrome();
+        if (wr && wr.ok) toast("동기화 완료 · 원격에서 " + ((pr && (pr.added + pr.updated)) || 0) + "편 반영 · " + (wr.written || 0) + "편 올림" + (wr.conflicts ? " · 충돌 " + wr.conflicts + "건" : ""), { icon: "cloud", type: "ok" });
+        else toast("동기화하지 못했어요" + (wr && wr.error ? " · " + wr.error : ""), { type: "warn", icon: "info" });
+        return { pull: pr, push: wr };
+      });
+    });
+  }
+
+  /* ---------- 대용량 일괄 업로드: writeBatch 450건 단위 + 실패 재시도 ---------- */
+  function cloudBulkUpload(entries, onProgress) {
+    if (!cloud.user || !cloud.db || state.scope !== cloudRealScope()) {
+      return Promise.resolve({ ok: true, skipped: true, reason: "not-logged-in", uploaded: 0, failed: 0 });
+    }
+    var uid = cloud.user.uid;
+    var items = (entries || []).filter(function (e) { return e && e.id && !isSampleEntry(e); });
+    if (!items.length) return Promise.resolve({ ok: true, uploaded: 0, failed: 0, retries: 0 });
+    if (!cloud.synced[uid]) cloud.synced[uid] = {};
+    var uploaded = 0, failed = 0, retries = 0, batchCount = 0;
+    var i = 0;
+    function next() {
+      if (i >= items.length) {
+        return writeCloudMeta().catch(function () {}).then(function () {
+          cloud.lastSyncAt = Date.now(); cloud.status = "synced"; refreshAccountUI(); updateChrome();
+          return { ok: failed === 0, uploaded: uploaded, failed: failed, retries: retries, batches: batchCount };
+        });
+      }
+      var chunk = items.slice(i, i + FB_BATCH_LIMIT);
+      var attempt = 0;
+      function tryCommit() {
+        attempt++;
+        batchCount++;
+        try {
+          var batch = cloud.db.batch();
+          chunk.forEach(function (e) {
+            var payload = cloudSerializeEntry(e, null, null);
+            batch.set(fbEntriesCol().doc(fbDocId(e.id)), payload, { merge: true });
+          });
+          return Promise.resolve(batch.commit()).then(function () {
+            chunk.forEach(function (e) {
+              var payload = cloudSerializeEntry(e, null, null);
+              cloud.synced[uid][e.id] = JSON.stringify(payload);
+              e.baseRev = Number(e.rev) || 1;
+            });
+            uploaded += chunk.length;
+            i += chunk.length;
+            if (onProgress) onProgress({ done: uploaded + failed, total: items.length, chunkDone: uploaded, chunkFailed: failed, phase: "uploading" });
+            return null;
+          }).catch(function (err) {
+            if (attempt <= 2) {
+              retries++; cloud.bulkRetries++;
+              return new Promise(function (res) { setTimeout(res, 180 * attempt); }).then(tryCommit);
+            }
+            failed += chunk.length;
+            i += chunk.length;
+            if (onProgress) onProgress({ done: uploaded + failed, total: items.length, chunkDone: uploaded, chunkFailed: failed, phase: "uploading", error: (err && err.message) || String(err) });
+            return null;
+          });
+        } catch (err) {
+          failed += chunk.length; i += chunk.length;
+          return Promise.resolve(null);
+        }
+      }
+      return tryCommit().then(function () { return new Promise(function (res) { setTimeout(res, 0); }); }).then(next);
+    }
+    return next();
+  }
 
   /* ---------- 사진 ---------- */
   function resolvePhoto(p) {
@@ -552,6 +1373,14 @@
     var mem = memoriesFor(today);
     var badge = $("#sideMemBadge"); if (badge) { badge.textContent = String(mem.length); badge.hidden = mem.length === 0; }
     var sub = $("#sideStatusSub"); if (sub) sub.textContent = "마지막 백업 · " + fmtStamp(state.prefs.lastBackup);
+    var ss = $("#sideStatus");
+    if (ss) {
+      var row = cloud.user && state.scope === cloudRealScope();
+      var line = row ? (cloud.status === "syncing" ? "실제 내 일기장 · 동기화 중…" : cloud.status === "error" ? "실제 내 일기장 · 동기화 오류" : "실제 내 일기장 · Firebase 동기화") : "샘플 모드 · 이 기기에만 보관";
+      var dot = row ? (cloud.status === "error" ? "bad" : cloud.status === "syncing" ? "sync" : "ok") : "idle";
+      ss.innerHTML = '<div class="ss-row"><span class="ss-dot ' + dot + '"></span><span>' + esc(line) + '</span></div>' +
+        '<div class="ss-sub" id="sideStatusSub">' + (row ? (cloud.lastSyncAt ? "마지막 동기화 · " + esc(fmtStamp(new Date(cloud.lastSyncAt).toISOString())) : "동기화 준비 중") : "마지막 백업 · " + esc(fmtStamp(state.prefs.lastBackup))) + '</div>';
+    }
   }
 
   /* ============================================================
@@ -640,10 +1469,12 @@
   }
   function renderListContainer() {
     var cont = $("#listContainer");
-    var list = filteredEntries();
+    var all = filteredEntries();
+    var limit = Math.max(LIST_PAGE_SIZE, state.listLimit || LIST_PAGE_SIZE);
+    var list = all.slice(0, limit);
     var headCount = $("#listHeadCount");
     if (headCount) headCount.textContent = "일기 " + state.entries.length + "편 · 사진 " + state.entries.reduce(function (a, e) { return a + entryPhotoCount(e); }, 0) + "장";
-    if (!list.length) {
+    if (!all.length) {
       var isEmptyAll = state.entries.length === 0;
       cont.innerHTML = '<div class="list-empty"><div class="le-ic">' + icon(isEmptyAll ? "book" : "search") + "</div><h3>" + (isEmptyAll ? "아직 일기가 없어요" : "찾는 일기가 없어요") + "</h3><p>" + (isEmptyAll ? "오늘 하루를 첫 일기로 남겨보세요." : "다른 검색어나 태그로 찾아보세요.") + "</p>" +
         (isEmptyAll ? '<button class="btn btn-primary btn-sm" type="button" style="margin-top:14px" data-open-new="1">' + icon("plus") + " 첫 일기 쓰기</button>" : '<button class="btn btn-soft btn-sm" type="button" style="margin-top:14px" data-reset-filter="1">필터 지우기</button>') + "</div>";
@@ -662,9 +1493,13 @@
         '<header class="month-head"><h2>' + fmtMonth(gp.y, gp.m) + '</h2><span class="m-count">' + g.items.length + "편" + (photos ? " · 사진 " + photos + "장" : "") + '</span><span class="m-line"></span></header>' +
         '<ul class="entry-list">' + g.items.map(entryRowHTML).join("") + "</ul></section>";
     }).join("");
-    var endnote = '<div class="list-endnote">' + icon("lock") + "여기까지 " + list.length + "편 · 모든 기록은 이 기기에 안전하게 보관돼요</div>";
+    var remain = all.length - list.length;
+    var moreHtml = remain > 0
+      ? '<div class="list-more"><button class="btn btn-soft btn-block" type="button" id="listMoreBtn" data-list-more="1">' + icon("chev-right") + '이전 일기 더 보기 <span>' + remain + "편 남음 · 현재 " + list.length + " / " + all.length + '편</span></button></div>'
+      : "";
+    var endnote = '<div class="list-endnote">' + icon("lock") + "여기까지 " + list.length + "편" + (remain > 0 ? " (전체 " + all.length + "편)" : "") + " · 모든 기록은 이 기기에 안전하게 보관돼요</div>";
     var sideHtml = buildListSide();
-    cont.innerHTML = '<div class="list-layout"><div class="list-main">' + groupsHtml + endnote + '</div><aside class="list-side">' + sideHtml + "</aside></div>";
+    cont.innerHTML = '<div class="list-layout"><div class="list-main">' + groupsHtml + moreHtml + endnote + '</div><aside class="list-side">' + sideHtml + "</aside></div>";
   }
   function buildListSide() {
     var ym = today.slice(0, 7), mp = parts(today);
@@ -1109,6 +1944,11 @@
     var pctTxt = u.pct < 0.01 ? "< 0.01%" : u.pct.toFixed(2) + "%";
     var gaugeW = clamp(u.pct, 1.2, 100);
 
+    /* ---- 계정 · 동기화 (Firebase 실연동) ---- */
+    var accountCard =
+      '<div class="section-title"><h2>계정 · 동기화</h2><p>하루투두 계정으로 로그인해 내 일기장을 Firebase에 보관해요</p></div>' +
+      '<div class="card bcard" id="accountWrap"><div id="accountCard">' + buildAccountCardHtml() + '</div></div>';
+
     /* ---- 생체인증 잠금 ---- */
     var lockCard =
       '<div class="section-title"><h2>잠금</h2><p>앱을 열 때 나만 볼 수 있게</p></div>' +
@@ -1127,7 +1967,7 @@
       '<button class="btn btn-soft btn-sm" type="button" id="lockPreviewBtn"><svg class="ic"><use href="#i-fingerprint"/></svg>잠금 화면 미리보기</button>' +
       '<button class="btn btn-outline btn-sm" type="button" id="lockNowBtn"' + (lk.biometric ? "" : " disabled") + '><svg class="ic"><use href="#i-lock"/></svg>지금 잠그기</button>' +
       "</div></div>" +
-      '<div class="lock-note"><svg class="ic"><use href="#i-info"/></svg><span>PWA에서는 <b>WebAuthn(플랫폼 인증)</b>, Android APK에서는 <b>BiometricPrompt</b>로 기기 지문을 확인해요. 시안에서는 ‘잠금 화면 미리보기’로 동작을 확인할 수 있어요. <em>(상태: ' + (lk.biometric ? "켜짐" : "꺼짐") + " · 재잠금 " + ({ now: "즉시", "1m": "1분", "5m": "5분" }[lk.relock] || "1분") + ")</em></span></div>" +
+      '<div class="lock-note"><svg class="ic"><use href="#i-info"/></svg><span>PWA에서는 <b>WebAuthn(플랫폼 인증)</b>, Android APK에서는 <b>BiometricPrompt</b>로 기기 지문을 확인해요. ' + (nativeBiometricAvailable() ? "Android 브리지(DayLogNative) 연결됨 · " : "Android 브리지(DayLogNative) 대기 · ") + "시안에서는 ‘잠금 화면 미리보기’로 동작을 확인할 수 있어요. <em>(상태: '" + (lk.biometric ? "켜짐" : "꺼짐") + " · 재잠금 " + ({ now: "즉시", "1m": "1분", "5m": "5분" }[lk.relock] || "1분") + ")</em></span></div>" +
       "</div>";
 
     /* ---- 백업 상태 ---- */
@@ -1211,12 +2051,14 @@
       "</div></div>";
 
     /* ---- R2 저장소 ---- */
+    var r2Url = (window.DayLogR2 && window.DayLogR2.getWorkerUrl()) || "";
+    var r2Ready = !!(window.DayLogR2 && window.DayLogR2.isConfigured());
     var r2Card =
-      '<div class="section-title"><h2>저장소</h2><p>사진은 R2 · 글은 Firestore</p></div>' +
+      '<div class="section-title"><h2>저장소</h2><p>사진은 R2 · 글은 Firestore · 로컬은 IndexedDB</p></div>' +
       '<div class="card bcard" id="storageCard">' +
       '<div class="r2-head"><div class="r2-logo"><svg class="ic"><use href="#i-cloud"/></svg></div>' +
       '<div style="flex:1;min-width:0"><div class="r2-title">Cloudflare R2 Standard</div><div class="r2-sub">사진 보관함 · <b>10GB 무료 · 전송료 0원</b></div></div>' +
-      '<span class="chip chip-warn">연결 슬롯 · 시안</span></div>' +
+      '<span class="chip ' + (r2Ready ? "chip-ok" : "chip-warn") + '">' + (r2Ready ? "연결 설정됨" : "로컬 폴백 · 미설정") + '</span></div>' +
       '<div class="r2-chips"><span class="chip chip-line">10GB 무료</span><span class="chip chip-line">전송료 $0 (egress 0)</span><span class="chip chip-line">WebP 2벌 · 400px / 1600px</span><span class="chip chip-line">비공개 버킷</span></div>' +
       '<div class="r2-usage"><div class="r2-usage-top"><b>예상 사용량</b><span><b id="r2Used">' + usedTxt + '</b> / 10GB · <span id="r2Pct">' + pctTxt + "</span></span></div>" +
       '<div class="r2-gauge" role="img" aria-label="R2 사용량 10GB 중 ' + usedTxt + '"><i id="r2GaugeFill" style="width:' + gaugeW.toFixed(2) + '%"></i></div>' +
@@ -1226,11 +2068,20 @@
       '<div class="r2-bd">' + icon("image") + "<span><b>400px 썸네일 " + u.photos + "장</b>× 0.04MB = " + (u.photos * 0.04).toFixed(1) + "MB</span></div>" +
       "</div></div>" +
       '<div class="r2-rows">' +
-      '<div class="r2-row">' + icon("database") + "<div><b>글 · 메타데이터 — Firestore (서울 리전)</b><span>일기 " + u.entries + "편 · 약 " + u.metaMB.toFixed(2) + "MB · 시안에서는 로컬에만 보관</span></div></div>" +
+      '<div class="r2-row">' + icon("database") + '<div><b>글 · 메타데이터 — Firestore (서울 리전)</b><span id="storageModeText">' + esc(firestoreStorageText()) + "</span></div></div>" +
       '<div class="r2-row">' + icon("image") + "<div><b>사진 — Cloudflare R2 · WebP 2벌 압축</b><span>사진을 고르면 브라우저에서 <b>400px 썸네일</b>과 <b>1600px 본문</b>용 WebP를 만들어 2벌로 저장해요.</span></div></div>" +
       '<div class="r2-row">' + icon("key") + "<div><b>보안 원칙 — 프런트엔드에 R2 키를 넣지 않아요</b><span>R2 API 키는 Cloudflare Worker에만 보관해요. 앱은 로그인한 사용자임을 확인받은 뒤 <code>짧게 만료되는 임시 서명 URL</code>(예: 5분)을 발급받아 업로드·조회만 해요. 버킷은 비공개라 서명 URL 없이는 접근할 수 없어요.</span></div></div>" +
       "</div>" +
-      '<div class="r2-slot"><span class="rs-l"><i></i> R2 버킷 연결 슬롯 · 키 입력 전 (시안)</span><button class="btn btn-outline btn-xs" type="button" id="r2SlotBtn">연결 방법 보기</button></div>' +
+      '<div class="r2-config" id="r2Config">' +
+      '<div class="r2-config-row"><label for="r2WorkerUrl">R2 Worker URL</label>' +
+      '<input type="url" id="r2WorkerUrl" value="' + esc(r2Url) + '" placeholder="https://daylog-r2-worker.&lt;서브도메인&gt;.workers.dev" autocomplete="off" spellcheck="false" aria-label="R2 Worker URL">' +
+      '<div class="r2-config-btns"><button class="btn btn-primary btn-xs" type="button" id="r2SaveBtn">저장</button>' +
+      '<button class="btn btn-outline btn-xs" type="button" id="r2TestBtn">연결 테스트</button>' +
+      (r2Url ? '<button class="btn btn-ghost btn-xs" type="button" id="r2ClearBtn">해제</button>' : "") + '</div></div>' +
+      '<div class="r2-conn" id="r2ConnStatus">' + esc(r2ConnText()) + '</div>' +
+      '<div class="io-safe-note">' + icon("lock") + '<span>Worker URL은 <b>이 브라우저(localStorage)에만</b> 저장되고 백업 파일·저장소에는 포함되지 않아요. R2 키는 Cloudflare Worker에만 있어요. Worker URL을 비우면 사진은 <b>로컬(IndexedDB) 폴백</b>으로 안전하게 보관돼요.</span></div>' +
+      "</div>" +
+      '<div class="r2-slot"><span class="rs-l"><i></i> ' + (r2Ready ? "R2 Worker 연결 설정됨 · 사진은 비공개 R2로 업로드" : "R2 버킷 연결 슬롯 · URL 입력 전 (로컬 IndexedDB 폴백)") + '</span><button class="btn btn-outline btn-xs" type="button" id="r2SlotBtn">연결 방법 보기</button></div>' +
       "</div>";
 
     /* ---- 데이터 보호 안전장치 ---- */
@@ -1240,27 +2091,167 @@
       '<div class="card safety-card"><div class="sc-ic">' + icon("timer") + '</div><div class="sc-main"><h4>자동 임시저장 <span class="chip chip-ok">켜짐</span></h4><p>작성 중 <b>2초마다</b> 초안을 기기에 보관해요. 앱이 꺼져도 이어서 쓸 수 있어요.</p></div></div>' +
       '<div class="card safety-card"><div class="sc-ic">' + icon("trash") + '</div><div class="sc-main"><h4>휴지통 · 30일 보관</h4><p>삭제한 일기는 30일 동안 보관된 뒤에만 영구 삭제돼요. 삭제는 2단계 확인을 거쳐요.</p>' +
       '<div class="sc-foot"><button class="btn btn-soft btn-xs" type="button" id="openTrashBtn">' + icon("trash") + "휴지통 (" + trashCount + ")</button></div></div></div>" +
-      '<div class="card safety-card"><div class="sc-ic">' + icon("history") + '</div><div class="sc-main"><h4>덮어쓰기 방지 · 리비전</h4><p>수정하기 전 버전을 스냅샷으로 보관하고, 원격 충돌이 나면 둘 다 남겨 무손실로 병합해요.</p>' +
+      '<div class="card safety-card"><div class="sc-ic">' + icon("history") + '</div><div class="sc-main"><h4>덮어쓰기 방지 · 리비전</h4><p>수정하기 전 버전을 스냅샷(최대 20건)으로 보관하고, 원격이 더 최신이면 덮어쓰지 않고 충돌 리비전으로 보관해요.</p>' +
       '<div class="sc-foot"><span class="chip chip-line">보관된 이전 버전 ' + revCount + "개</span></div></div></div>" +
       '<div class="card safety-card"><div class="sc-ic">' + icon("shield") + '</div><div class="sc-main"><h4>일기장 쓰기 · 삭제 가드</h4>' +
       '<ul class="checklist">' +
-      '<li><span class="cl-check">' + icon("check") + "</span>비어 있는 기본값으로 일기장을 덮어쓰지 않아요</li>" +
-      '<li><span class="cl-check">' + icon("check") + "</span>삭제는 2단계 확인 후 휴지통으로 이동해요</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>IndexedDB 로컬 캐시 · 오프라인에서도 즉시 열기</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>비어 있는 로컬 상태로 원격을 덮어쓰거나 지우지 않아요</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>모든 원격 쓰기는 setDoc merge + rev/updatedAt 비교</li>" +
+      '<li><span class="cl-check">' + icon("check") + "</span>삭제는 2단계 확인 후 휴지통(deletedAt·30일), 영구 삭제만 deleteDoc</li>" +
       '<li><span class="cl-check">' + icon("check") + "</span>내보내기 파일은 SHA-256으로 무결성을 검증해요</li>" +
       '<li><span class="cl-check">' + icon("check") + "</span>가져오기는 uuid 중복을 건너뛰고 기존 일기를 그대로 보존해요</li>" +
       "</ul></div></div>" +
       "</div>";
 
     var footer =
-      '<div class="backup-footer"><b>데이로그 v' + APP_VERSION + "</b> · 디자인 초안 (정적 PWA 시안)<br>모든 샘플 데이터는 이 기기의 브라우저에만 저장돼요 · 외부 전송 없음" +
-      '<div class="bf-btns"><button class="btn btn-ghost btn-xs" type="button" id="resetSampleBtn">' + icon("rotate") + "샘플 데이터 초기화</button></div></div>";
+      '<div class="backup-footer"><b>데이로그 v' + APP_VERSION + '</b> · ' + (isRealScope() ? "실제 내 일기장 모드 · Firebase 실연동" : "샘플 모드 · 정적 PWA") + '<br>' +
+      (isRealScope()
+        ? "일기 " + u.entries + "편은 Firestore(harutodo-bf5c7)와 동기화하고, 원본·캐시는 이 기기의 IndexedDB에 보관돼요."
+        : "샘플 데이터는 이 기기의 브라우저(IndexedDB)에만 저장돼요 · 외부 전송 없음 · 샘플은 Firebase로 절대 올라가지 않아요") +
+      '<div class="bf-btns">' + (isRealScope() ? "" : '<button class="btn btn-ghost btn-xs" type="button" id="resetSampleBtn">' + icon("rotate") + "샘플 데이터 초기화</button>") + '</div></div>';
 
     cont.innerHTML =
-      '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2><p>잠금, 백업, 저장소, 안전장치를 한곳에서</p></div><span class="bh-ver">v' + APP_VERSION + " 초안</span></div>" +
-      '<div class="backup-layout"><div class="backup-col">' + lockCard + backupCard + importCard + exportCard + weatherCard + "</div>" +
+      '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2><p>계정, 잠금, 백업, 저장소, 안전장치를 한곳에서</p></div><span class="bh-ver">v' + APP_VERSION + " · " + (isRealScope() ? "실제 일기장" : "샘플 모드") + '</span></div>' +
+      '<div class="backup-layout"><div class="backup-col">' + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + "</div>" +
       '<div class="backup-col">' + r2Card + safetyCard + footer + "</div></div>";
 
     renderImportArea(true);
+  }
+
+  /* ---------- 계정 · 동기화 카드 ---------- */
+  function cloudStatusText() {
+    if (cloud.user) {
+      if (cloud.status === "syncing") return "동기화 중… · haru_users/" + cloud.user.uid + "/daylog_entries";
+      if (cloud.status === "error") return "동기화 오류 · " + (cloud.error || "잠시 후 다시 시도해 주세요");
+      if (cloud.status === "signed-out") return "로그아웃 중…";
+      var when = cloud.lastSyncAt ? fmtStamp(new Date(cloud.lastSyncAt).toISOString()) : "아직 없음";
+      return "동기화됨 · 마지막 " + when + " · 실제 내 일기장 모드";
+    }
+    if (cloud.status === "signing-in") return "로그인 중…";
+    if (cloud.status === "syncing") return "로그인 완료 · 실제 내 일기장을 불러오는 중…";
+    if (cloud.status === "sdk-unavailable") return "오프라인 · Firebase SDK를 불러오지 못해 샘플 모드로 동작 중이에요";
+    if (cloud.error) return "로그인 오류 · " + cloud.error;
+    return "샘플 모드 · 로그인하면 실제 내 일기장으로 전환돼요";
+  }
+  function firestoreStorageText() {
+    if (cloud.user) return "haru_users/" + cloud.user.uid + "/daylog_entries · 일기 " + state.entries.length + "편 · 휴지통 " + state.trash.length + "편 · Firestore와 동기화";
+    return "로그인 전에는 이 기기(IndexedDB)에만 보관 · 샘플 업로드 0건 · 일기 " + state.entries.length + "편";
+  }
+  function buildAccountCardHtml() {
+    if (cloud.user) {
+      var u = cloud.user;
+      return '<div class="bcard-head"><div class="bcard-ic ok"><svg class="ic"><use href="#i-cloud"/></svg></div>' +
+        '<div class="bcard-titles"><h3>' + esc(u.email || "로그인됨") + ' <span class="chip chip-ok">' + icon("check") + '실제 내 일기장 모드</span></h3>' +
+        '<p id="cloudStatusText">' + esc(cloudStatusText()) + '</p></div></div>' +
+        '<div class="bcard-body">' +
+        '<div class="acct-info">' +
+        '<div><span>계정 UID</span><b class="mono">' + esc(u.uid) + '</b></div>' +
+        '<div><span>동기화 경로</span><b class="mono">haru_users/' + esc(u.uid) + '/daylog_entries</b></div>' +
+        '<div><span>내 일기</span><b>' + state.entries.length + '편 · 휴지통 ' + state.trash.length + '편</b></div>' +
+        '<div><span>로컬 캐시</span><b>' + (idb.ok ? "IndexedDB" : "localStorage 폴백") + ' · 오프라인 즉시 열기</b></div>' +
+        (cloud.conflicts ? '<div><span>충돌 보관</span><b>' + cloud.conflicts + '건 · 이전 버전에 저장됨</b></div>' : '') +
+        '</div>' +
+        (cloud.error ? '<div class="acct-err" id="fbAuthError" role="status">' + esc(cloud.error) + '</div>' : '') +
+        '<div class="acct-btns"><button class="btn btn-primary btn-sm" type="button" id="fbSyncNowBtn">' + icon("rotate") + '지금 동기화</button>' +
+        '<button class="btn btn-outline btn-sm" type="button" id="fbSignOutBtn">로그아웃</button></div>' +
+        '<div class="io-safe-note">' + icon("shield") + '<span>모든 쓰기는 <b>setDoc(…, { merge: true })</b> + <b>rev/updatedAt 버전 비교</b>로만 해요. 원격이 더 최신이면 덮어쓰지 않고 충돌 리비전으로 보관하며, 빈 로컬 상태로 원격을 지우지 않아요. 삭제는 30일 휴지통(deletedAt) 후 2단계 확인을 거쳐 영구 삭제만 deleteDoc 해요.</span></div>' +
+        '</div>';
+    }
+    return '<div class="bcard-head"><div class="bcard-ic ok"><svg class="ic"><use href="#i-cloud"/></svg></div>' +
+      '<div class="bcard-titles"><h3>Firebase 계정 <span class="chip chip-line">샘플 모드</span></h3>' +
+      '<p id="cloudStatusText">' + esc(cloudStatusText()) + '</p></div></div>' +
+      '<div class="bcard-body">' +
+      '<div class="acct-form">' +
+      '<div class="comp-meta-grid acct-grid">' +
+      '<div class="comp-field"><label for="fbEmail">이메일</label><input id="fbEmail" type="email" inputmode="email" autocomplete="username" placeholder="하루투두에 쓰는 이메일" aria-label="Firebase 이메일"></div>' +
+      '<div class="comp-field"><label for="fbPassword">비밀번호</label><input id="fbPassword" type="password" autocomplete="current-password" placeholder="비밀번호 (6자 이상)" aria-label="Firebase 비밀번호"></div>' +
+      '</div>' +
+      '<div class="acct-btns"><button class="btn btn-primary btn-sm" type="button" id="fbSignInBtn">' + icon("lock") + '로그인</button>' +
+      '<button class="btn btn-outline btn-sm" type="button" id="fbSignUpBtn">계정 만들기</button>' +
+      '<button class="btn btn-soft btn-sm" type="button" id="fbGoogleBtn">Google로 로그인</button></div>' +
+      (cloud.error ? '<div class="acct-err" id="fbAuthError" role="status">' + esc(cloud.error) + '</div>' : '') +
+      '<div class="io-safe-note">' + icon("lock") + '<span>하루투두와 <b>같은 Firebase 프로젝트(harutodo-bf5c7)</b> 계정이에요. 로그인 전에는 이 기기의 <b>샘플 모드(18편)</b>로만 보이고, 샘플 일기는 Firebase로 <b>절대 올라가지 않아요</b>. 로그인하면 <b>실제 내 일기장 모드</b>로 바뀌어요.</span></div>' +
+      '</div></div>';
+  }
+  function refreshAccountUI() {
+    var card = $("#accountCard");
+    if (card) {
+      var active = document.activeElement;
+      var keepId = active && active.id && (active.id === "fbEmail" || active.id === "fbPassword") ? active.id : null;
+      card.innerHTML = buildAccountCardHtml();
+      if (keepId) { var el = $("#" + keepId); if (el) el.focus(); }
+    }
+    var r2c = $("#r2ConnStatus"); if (r2c) r2c.textContent = r2ConnText();
+    var sst = $("#storageModeText"); if (sst) sst.textContent = firestoreStorageText();
+    updateChrome();
+  }
+
+  /* ---------- Cloudflare R2 Worker 연결 상태 ---------- */
+  function r2ConnText() {
+    var r2 = window.DayLogR2;
+    if (!r2) return "r2-client.js를 불러오지 못했어요 · 로컬(IndexedDB) 폴백으로 동작해요.";
+    var url = r2.getWorkerUrl();
+    if (!url) return "R2 Worker URL 미설정 · 사진은 이 기기(IndexedDB)에만 안전하게 보관돼요(로컬 폴백).";
+    if (!r2.validWorkerUrl(url)) return "Worker URL 형식이 올바르지 않아요 · https://…workers.dev 주소를 넣어 주세요.";
+    if (cloud.r2Status === "testing") return "Worker 상태를 확인하는 중…";
+    if (cloud.r2Status === "ok") return "연결됨 · " + (cloud.r2Info || "Worker 응답 정상") + " · 서명 URL 5분 만료";
+    if (cloud.r2Status === "error") return "연결 실패 · " + (cloud.r2Error || "Worker 응답 없음");
+    if (!cloud.user) return "URL 저장됨 · 로그인 후 [연결 테스트]를 누르면 Worker 상태를 확인해요(Worker가 Firebase ID 토큰을 검증).";
+    return "URL 저장됨 · [연결 테스트]로 Worker 연결을 확인해 보세요.";
+  }
+  function r2TestConnection() {
+    var r2 = window.DayLogR2;
+    if (!r2) { toast("r2-client.js를 불러오지 못했어요", { type: "warn", icon: "info" }); return Promise.resolve({ ok: false }); }
+    var inp = $("#r2WorkerUrl");
+    var val = inp ? String(inp.value || "").trim() : r2.getWorkerUrl();
+    if (!r2.validWorkerUrl(val)) { toast("R2 Worker URL 형식이 올바르지 않아요 (https://…workers.dev)", { type: "warn", icon: "info" }); return Promise.resolve({ ok: false }); }
+    var norm = r2.normalizeUrl(val);
+    if (r2.getWorkerUrl() !== norm) r2.setWorkerUrl(norm);
+    cloud.r2Status = "testing"; cloud.r2Error = "";
+    var el = $("#r2ConnStatus"); if (el) el.textContent = r2ConnText();
+    return r2.health().then(function (h) {
+      cloud.r2Status = "ok";
+      cloud.r2Info = (h && h.service ? h.service + " v" + (h.version || "?") + " · TTL " + (h.ttl || 300) + "초" : "Worker 응답 정상");
+      cloud.r2Error = "";
+      var e2 = $("#r2ConnStatus"); if (e2) e2.textContent = r2ConnText();
+      toast("R2 Worker 연결됨 · " + cloud.r2Info, { icon: "cloud", type: "ok" });
+      return { ok: true, health: h };
+    }).catch(function (e) {
+      cloud.r2Status = "error"; cloud.r2Error = (e && e.message) || "연결 실패";
+      var e3 = $("#r2ConnStatus"); if (e3) e3.textContent = r2ConnText();
+      toast("R2 Worker 연결 실패 · " + cloud.r2Error, { type: "warn", icon: "info" });
+      return { ok: false, error: cloud.r2Error };
+    });
+  }
+  /* 사진을 R2로 올릴 수 있으면 올린다(로그인 + Worker URL 설정 + Firebase ID 토큰). 실패해도 로컬 원본은 그대로 둔다. */
+  function queueR2PhotoUpload(entry) {
+    var r2 = window.DayLogR2;
+    if (!r2 || !r2.isConfigured() || !cloud.user || !cloud.auth || !entry) return Promise.resolve({ ok: false, skipped: true });
+    if (state.scope !== cloudRealScope()) return Promise.resolve({ ok: false, skipped: true });
+    var photos = (entry.photos || []).filter(function (p) { return p && typeof p === "object" && p.src && String(p.src).indexOf("data:") === 0 && !p.r2Key; });
+    if (!photos.length) return Promise.resolve({ ok: true, uploaded: 0 });
+    var cu = cloud.auth.currentUser;
+    var tokenP = cu && typeof cu.getIdToken === "function" ? cu.getIdToken() : null;
+    return Promise.resolve(tokenP).then(function (idToken) {
+      if (!idToken) return { ok: false, skipped: true };
+      var uploaded = 0;
+      var chain = Promise.resolve();
+      photos.forEach(function (p, idx) {
+        chain = chain.then(function () {
+          return fetch(p.src).then(function (r) { return r.blob(); }).then(function (blob) {
+            var key = r2.keyForPhoto(cloud.user.uid, entry.id + "_" + idx, "1600");
+            return r2.uploadBlob({ idToken: idToken, key: key, blob: blob, contentType: "image/webp" }).then(function (res) {
+              p.r2Key = res.key; uploaded++;
+            });
+          });
+        }).catch(function () { return null; });
+      });
+      return chain.then(function () {
+        if (uploaded) persistAll();
+        return { ok: uploaded > 0, uploaded: uploaded };
+      });
+    }).catch(function () { return { ok: false, uploaded: 0 }; });
   }
   function weatherTodaySummaryHtml() {
     var w = weatherForDate(today);
@@ -1281,11 +2272,20 @@
     if (!area) return;
     var w = state.importWizard;
     var html = "";
-    if (w.stage === "parsing" || w.stage === "merging") {
+    if (w.stage === "parsing" || w.stage === "merging" || w.stage === "uploading") {
       var steps = w.steps || [];
       html = '<div class="io-steps">' + steps.map(function (s) {
         return '<div class="io-step ' + s.state + '"><span class="st-dot">' + icon("check") + "</span><span>" + esc(s.label) + "</span></div>";
       }).join("") + "</div>";
+      var pr = w.stage === "uploading" ? w.upload : w.progress;
+      if (pr && pr.total > 0) {
+        var pct = Math.max(0, Math.min(100, Math.round((pr.done / pr.total) * 100)));
+        html += '<div class="io-progress" id="importProgress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
+          '<div class="io-prog-top"><span>' + esc(pr.label || "처리 중…") + '</span><b>' + pr.done + ' / ' + pr.total + '편 (' + pct + '%)</b></div>' +
+          '<div class="io-prog-bar"><i style="width:' + pct + '%"></i></div>' +
+          (pr.failed ? '<div class="io-prog-sub">재시도 후에도 실패 ' + pr.failed + '편 · 로컬에는 저장됨(다음 동기화에 다시 시도)</div>' : "") +
+          '</div>';
+      }
     } else if (w.stage === "preview" && w.preview) {
       var pv = w.preview;
       var previewList = pv.items.slice(0, 4).map(function (it) {
@@ -1306,10 +2306,11 @@
         '<button class="btn btn-outline btn-sm" type="button" id="importCancelBtn">취소</button></div>';
     } else if (w.stage === "done" && w.result) {
       var r = w.result;
+      var fbChip = r.cloudSkipped ? "Firebase 쓰기 0건" : ("Firebase 업로드 " + r.cloudUploaded + "편" + (r.cloudFailed ? " · 실패 " + r.cloudFailed : "") + (r.cloudRetries ? " · 재시도 " + r.cloudRetries + "회" : "") + (r.cloudBatches ? " · batch " + r.cloudBatches + "회" : ""));
       html =
         '<div class="io-result"><div class="res-head">' + icon("check") + "무손실 병합 완료</div>" +
         "<p>Day One 일기 <b>" + r.added + "편</b>을 기존 일기장에 안전하게 합쳤어요. 원본 파일은 그대로이고, 기존 일기는 하나도 덮어쓰지 않았어요.</p>" +
-        '<div class="res-stats"><span class="chip chip-ok">추가 ' + r.added + '편</span><span class="chip">건너뜀 ' + r.skipped + "편 (중복 uuid)</span><span class=\"chip\">사진 참조 " + r.photoRefs + '개</span><span class="chip">Firebase 쓰기 0건</span></div>' +
+        '<div class="res-stats"><span class="chip chip-ok">추가 ' + r.added + '편</span><span class="chip">건너뜀 ' + r.skipped + "편 (중복 uuid)</span><span class=\"chip\">사진 참조 " + r.photoRefs + '개</span><span class="chip">' + esc(fbChip) + '</span></div>' +
         "<p style=\"margin-top:8px\">가져온 일기는 목록·캘린더에 <b>Day One</b> 배지와 함께 보여요.</p></div>";
     } else if (w.stage === "error") {
       html = '<div class="io-result" style="background:var(--danger-soft)"><div class="res-head" style="color:var(--danger)">' + icon("info") + esc(w.errorTitle || "가져오지 못했어요") + "</div><p>" + esc(w.errorMsg || "") + "</p></div>";
@@ -1364,6 +2365,7 @@
     if (!list) throw new Error("Day One JSON 형식이 아니에요 — entries 배열을 찾지 못했어요.");
     var existingUuids = {};
     state.entries.forEach(function (e) { if (e.uuid) existingUuids[String(e.uuid)] = true; if (e.source === "dayone" && e.id.indexOf("do-") === 0) existingUuids[e.id.slice(3)] = true; });
+    state.trash.forEach(function (t) { var e = t.entry || {}; if (e.uuid) existingUuids[String(e.uuid)] = true; if (e.source === "dayone" && String(e.id || "").indexOf("do-") === 0) existingUuids[String(e.id).slice(3)] = true; });
     var seen = {};
     var items = [];
     var dup = 0;
@@ -1452,33 +2454,95 @@
       { label: "새 일기 " + pv.newCount + "편 병합 중…", state: "wait" },
       { label: "저장 완료 · 무결성 확인…", state: "wait" }
     ];
-    w.stage = "merging"; w.steps = steps; renderImportArea();
-    var advance = function (i) {
-      if (i > 0) steps[i - 1].state = "done";
-      if (i < steps.length) { steps[i].state = "run"; renderImportArea(); setTimeout(function () { advance(i + 1); }, 260); }
-      else {
-        var added = 0, skipped = 0;
-        var nowIso = new Date().toISOString();
-        pv.items.slice().sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); }).forEach(function (it) {
-          if (it.dup) { skipped++; return; }
-          // 중복 재검사(안전)
-          if (state.entries.some(function (e) { return e.uuid === it.uuid || e.id === "do-" + it.uuid; })) { skipped++; return; }
-          state.entries.push({
-            id: "do-" + it.uuid, uuid: it.uuid, source: "dayone",
-            date: it.date, time: it.time, title: it.title, body: it.body,
-            location: it.location, weather: it.weather, tags: it.tags,
-            photos: [], photoRefs: it.photoRefs,
-            createdAt: it.createdAt, updatedAt: it.modifiedAt || nowIso
-          });
-          added++;
-        });
-        persistAll();
-        w.stage = "done"; w.result = { added: added, skipped: skipped, photoRefs: pv.photoRefs, total: pv.total };
-        renderAll();
-        toast("Day One 일기 " + added + "편을 무손실 병합했어요", { type: "ok", icon: "check" });
+    w.stage = "merging"; w.steps = steps;
+    w.progress = { done: 0, total: pv.newCount, label: "새 일기 병합 준비 중…" };
+    renderImportArea();
+    runImportMerge(pv).catch(function (err) {
+      w.stage = "error"; w.errorTitle = "가져오지 못했어요"; w.errorMsg = (err && err.message) || String(err);
+      renderImportArea();
+    });
+  }
+  /* 대용량(3,032편+) 대비: IMPORT_CHUNK(250편) 단위로 나눠 병합·IndexedDB 저장하며 진행률 바를 갱신하고,
+     로그인 상태면 Firestore writeBatch(450건 단위)로 업로드한다. 실패한 배치는 재시도하고 로컬은 그대로 보존한다. */
+  function runImportMerge(pv) {
+    var w = state.importWizard;
+    var scope = state.scope;
+    var nowIso = new Date().toISOString();
+    var seenNow = {};
+    state.entries.forEach(function (e) { if (e.uuid) seenNow[String(e.uuid)] = 1; if (e.source === "dayone" && String(e.id).indexOf("do-") === 0) seenNow[String(e.id).slice(3)] = 1; });
+    state.trash.forEach(function (t) { var e = t.entry || {}; if (e.uuid) seenNow[String(e.uuid)] = 1; if (e.source === "dayone" && String(e.id || "").indexOf("do-") === 0) seenNow[String(e.id).slice(3)] = 1; });
+    var candidates = [];
+    var skipped = 0;
+    pv.items.slice().sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); }).forEach(function (it) {
+      if (it.dup || seenNow[it.uuid]) { skipped++; return; }
+      seenNow[it.uuid] = 1;
+      candidates.push(it);
+    });
+    var addedEntries = [];
+    var total = candidates.length;
+    w.progress = { done: 0, total: total, label: "새 일기 병합 중… (" + IMPORT_CHUNK + "편 단위)" };
+    if (w.steps && w.steps[0]) { w.steps[0].state = "done"; if (w.steps[1]) w.steps[1].state = "run"; }
+    renderImportArea();
+    cloud.bulkBusy = true;
+    var i = 0;
+    function chunkStep() {
+      if (i >= total) return Promise.resolve();
+      var end = Math.min(total, i + IMPORT_CHUNK);
+      for (; i < end; i++) {
+        var it = candidates[i];
+        var entry = {
+          id: "do-" + it.uuid, uuid: it.uuid, source: "dayone",
+          date: it.date, time: it.time, title: it.title, body: it.body,
+          location: it.location, weather: it.weather, tags: it.tags,
+          photos: [], photoRefs: it.photoRefs,
+          createdAt: it.createdAt, updatedAt: it.modifiedAt || nowIso, rev: 1, baseRev: 0
+        };
+        state.entries.push(entry);
+        addedEntries.push(entry);
       }
-    };
-    setTimeout(function () { advance(0); }, 60);
+      w.progress.done = i;
+      renderImportArea();
+      return flushScope(scope).then(function () {
+        return new Promise(function (res) { setTimeout(res, 0); });
+      }).then(chunkStep);
+    }
+    return chunkStep().then(function () {
+      if (w.steps && w.steps[1]) w.steps[1].state = "done";
+      if (w.steps && w.steps[2]) w.steps[2].state = "run";
+      w.stage = "uploading";
+      w.progress = null;
+      var ready = !!(cloud.user && cloud.db && state.scope === cloudRealScope());
+      w.upload = { done: 0, total: addedEntries.length, uploaded: 0, failed: 0, label: ready ? "Firebase writeBatch 업로드 준비 중…" : "로컬 저장 완료 (샘플 모드 · Firebase 쓰기 0건)" };
+      renderImportArea();
+      if (!ready) return { ok: true, skipped: true, uploaded: 0, failed: 0, retries: 0, batches: 0 };
+      w.upload.label = "Firebase writeBatch 업로드 중… (" + FB_BATCH_LIMIT + "건 단위)";
+      renderImportArea();
+      return cloudBulkUpload(addedEntries, function (p) {
+        w.upload = { done: p.done, total: p.total, uploaded: p.chunkDone, failed: p.chunkFailed, label: "Firebase writeBatch 업로드 중… (" + FB_BATCH_LIMIT + "건 단위)", error: p.error || "" };
+        renderImportArea();
+      });
+    }).then(function (up) {
+      up = up || { skipped: true, uploaded: 0, failed: 0, retries: 0, batches: 0 };
+      cloud.bulkBusy = false;
+      persistAll();
+      renderAll();
+      w.stage = "done";
+      w.steps = null; w.progress = null; w.upload = null;
+      w.result = {
+        added: addedEntries.length, skipped: skipped, photoRefs: pv.photoRefs, total: pv.total,
+        cloudSkipped: !!up.skipped, cloudUploaded: up.uploaded || 0, cloudFailed: up.failed || 0,
+        cloudRetries: up.retries || 0, cloudBatches: up.batches || 0
+      };
+      renderImportArea();
+      var tmsg = "Day One 일기 " + addedEntries.length + "편을 무손실 병합했어요";
+      if (!up.skipped && up.uploaded) tmsg += " · Firebase에 " + up.uploaded + "편 업로드";
+      toast(tmsg, { type: "ok", icon: "check" });
+      if (!up.skipped && up.failed) toast("Firebase 업로드 " + up.failed + "편은 실패해 로컬에만 저장됐어요 · 다음 동기화에 다시 시도해요", { type: "warn", icon: "info", duration: 5200 });
+      scheduleCloudPush(1400);
+    }).catch(function (err) {
+      cloud.bulkBusy = false;
+      throw err;
+    });
   }
   function showImportError(title, msg) {
     var w = state.importWizard;
@@ -1568,7 +2632,10 @@
       if (idx < 0) return;
       var removed = state.entries.splice(idx, 1)[0];
       var nowMs = Date.now();
-      state.trash.unshift({ id: "tr-" + nowMs, entry: removed, deletedAt: new Date(nowMs).toISOString(), purgeAt: new Date(nowMs + 30 * 86400000).toISOString() });
+      var nowIso = new Date(nowMs).toISOString();
+      // 소프트 삭제: deletedAt을 남기고 rev를 올려 다른 기기에도 휴지통 이동이 전파되게 한다.
+      removed.rev = (Number(removed.rev) || 1) + 1; removed.updatedAt = nowIso;
+      state.trash.unshift({ id: "tr-" + nowMs, entry: removed, deletedAt: nowIso, purgeAt: new Date(nowMs + 30 * 86400000).toISOString() });
       persistAll();
       if (state.detailId === id) closeDetail();
       if (state.editor && state.editor.entryId === id) closeComposer();
@@ -1583,6 +2650,8 @@
     var idx = state.trash.findIndex(function (t) { return t.id === trashId; });
     if (idx < 0) return;
     var item = state.trash.splice(idx, 1)[0];
+    item.entry.rev = (Number(item.entry.rev) || 1) + 1;
+    item.entry.updatedAt = new Date().toISOString();
     state.entries.push(item.entry);
     persistAll();
     renderAll();
@@ -2037,14 +3106,15 @@
     if (ed.mode === "edit") {
       var e = state.entries.find(function (x) { return x.id === ed.entryId; });
       if (!e) { closeComposer(); return; }
-      // 이전 버전 스냅샷 (최대 5개)
-      var snapshot = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []), savedAt: e.updatedAt || nowIso };
-      state.revs[e.id] = (state.revs[e.id] || []).concat([snapshot]).slice(-5);
+      // 이전 버전 스냅샷 (최대 20개)
+      var snapshot = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
+      state.revs[e.id] = (state.revs[e.id] || []).concat([snapshot]).slice(-MAX_REVISIONS);
       e.title = ed.title || "(제목 없음)"; e.body = ed.body; e.date = ed.date; e.time = ed.time;
       e.location = ed.location; e.weather = wxSnap; e.tags = ed.tags.slice();
-      e.photos = photosOut; e.updatedAt = nowIso;
+      e.photos = photosOut; e.rev = (Number(e.rev) || 1) + 1; e.updatedAt = nowIso;
       if (ed.refCount != null) e.photoRefs = ed.refCount;
       persistAll();
+      queueR2PhotoUpload(e);
       closeComposer();
       if (state.detailId === e.id) renderDetail();
       renderAll();
@@ -2055,11 +3125,12 @@
         id: "e-" + Date.now(), date: ed.date, time: ed.time,
         title: ed.title || "(제목 없음)", body: ed.body, location: ed.location,
         weather: wxSnap, tags: ed.tags.slice(), photos: photosOut,
-        createdAt: nowIso, updatedAt: nowIso
+        createdAt: nowIso, updatedAt: nowIso, rev: 1, baseRev: 0
       };
       state.entries.push(entry);
       state.draft = null; try { localStorage.removeItem(KEYS.draft); } catch (e2) {}
       persistAll();
+      queueR2PhotoUpload(entry);
       closeComposer();
       renderAll();
       toast("일기를 저장했어요", { icon: "check", type: "ok" });
@@ -2312,8 +3383,109 @@
   }
 
   /* ============================================================
-     9. 생체인증(지문) 잠금 화면
+     9. 생체인증(지문) 잠금 — Android APK BiometricPrompt JS 브리지 + PWA WebAuthn/시안 폴백
+     ------------------------------------------------------------
+     [Android APK ↔ JS 브리지 계약]
+       - window.DayLogNative.isBiometricAvailable()  → boolean(또는 Promise<boolean>)
+       - window.DayLogNative.authenticateBiometric(reason: string) → Promise<boolean> 또는 void
+       - 결과 콜백: window.onDayLogBiometricResult(ok: boolean, err?: string)
+         · 성공하면 ok=true, 실패·취소·미등록이면 ok=false 와 err 코드/메시지
+       - 브리지가 없으면 일반 웹(PWA): WebAuthn 플랫폼 인증(등록 credential이 있을 때) →
+         지원하지 않는 환경에서는 기존 시안 애니메이션 안내로 폴백한다.
      ============================================================ */
+  var BIOMETRIC_REASON = "데이로그 잠금을 풀려면 지문을 확인해 주세요";
+  var bio = { pending: null };
+
+  window.onDayLogBiometricResult = function (ok, err) {
+    if (bio.pending) { var f = bio.pending; bio.pending = null; f(!!ok, err || ""); }
+  };
+  function nativeBiometricBridge() {
+    var nb = window.DayLogNative;
+    if (nb && typeof nb.authenticateBiometric === "function") return nb;
+    return null;
+  }
+  function nativeBiometricAvailable() {
+    var nb = nativeBiometricBridge();
+    if (!nb) return false;
+    try {
+      if (typeof nb.isBiometricAvailable !== "function") return true;
+      var r = nb.isBiometricAvailable();
+      if (r && typeof r.then === "function") return true; // 비동기 확인형은 호출 시 판정
+      return r !== false;
+    } catch (e) { return false; }
+  }
+  function requestNativeBiometric(reason) {
+    return new Promise(function (resolve) {
+      var nb = nativeBiometricBridge();
+      if (!nb) { resolve({ ok: false, err: "no-bridge" }); return; }
+      var done = false, timer = setTimeout(function () { finish(false, "timeout"); }, 60000);
+      function finish(ok, err) { if (done) return; done = true; clearTimeout(timer); bio.pending = null; resolve({ ok: !!ok, err: err || "" }); }
+      bio.pending = finish;
+      try {
+        var r = nb.authenticateBiometric(reason || BIOMETRIC_REASON);
+        if (r && typeof r.then === "function") r.then(function (ok) { finish(!!ok, ok ? "" : "denied"); }, function (e) { finish(false, (e && e.message) || "native-error"); });
+      } catch (e) { finish(false, (e && e.message) || "native-error"); }
+    });
+  }
+  function bufToB64(buf) {
+    var u8 = new Uint8Array(buf), s = "";
+    for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
+    return btoa(s);
+  }
+  function b64ToBuf(b64) {
+    var s = atob(String(b64 || "")), u8 = new Uint8Array(s.length);
+    for (var i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
+    return u8;
+  }
+  function webAuthnSupported() {
+    return !!(window.PublicKeyCredential && navigator.credentials && typeof navigator.credentials.create === "function" && typeof navigator.credentials.get === "function");
+  }
+  function webAuthnPlatformAvailable() {
+    if (!webAuthnSupported()) return Promise.resolve(false);
+    try {
+      if (typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== "function") return Promise.resolve(false);
+      return Promise.resolve(window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()).then(function (ok) { return !!ok; }).catch(function () { return false; });
+    } catch (e) { return Promise.resolve(false); }
+  }
+  function webAuthnEnrolled() { return !!(state.prefs.lock && state.prefs.lock.credentialId); }
+  function enrollWebAuthn() {
+    if (!webAuthnSupported()) return Promise.resolve("");
+    return webAuthnPlatformAvailable().then(function (available) {
+      if (!available) return "";
+      var challenge = new Uint8Array(32);
+      try { crypto.getRandomValues(challenge); } catch (e) { for (var i = 0; i < 32; i++) challenge[i] = Math.floor(Math.random() * 256); }
+      var uid = new Uint8Array(16);
+      try { crypto.getRandomValues(uid); } catch (e) { for (var j = 0; j < 16; j++) uid[j] = Math.floor(Math.random() * 256); }
+      return navigator.credentials.create({
+        publicKey: {
+          challenge: challenge,
+          rp: { name: "데이로그", id: location.hostname },
+          user: { id: uid, name: "daylog-lock", displayName: "데이로그 잠금" },
+          pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+          authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred" },
+          timeout: 60000
+        }
+      }).then(function (cred) {
+        if (!cred || !cred.rawId) return "";
+        return bufToB64(cred.rawId);
+      }).catch(function () { return ""; });
+    }).catch(function () { return ""; });
+  }
+  function webAuthnAssert(credIdB64) {
+    if (!webAuthnSupported() || !credIdB64) return Promise.resolve(false);
+    var challenge = new Uint8Array(32);
+    try { crypto.getRandomValues(challenge); } catch (e) { for (var i = 0; i < 32; i++) challenge[i] = Math.floor(Math.random() * 256); }
+    return Promise.resolve(navigator.credentials.get({
+      publicKey: {
+        challenge: challenge,
+        rpId: location.hostname,
+        allowCredentials: [{ type: "public-key", id: b64ToBuf(credIdB64), transports: ["internal"] }],
+        userVerification: "required",
+        timeout: 60000
+      }
+    })).then(function (assertion) { return !!assertion; }).catch(function () { return false; });
+  }
+
   function showLock(opts) {
     opts = opts || {};
     lock.visible = true; lock.mode = opts.preview ? "preview" : "app"; lock.busy = false;
@@ -2322,9 +3494,18 @@
     ov.classList.remove("shake");
     $("#lockBg").style.backgroundImage = "url('assets/p15.jpg')";
     $("#lockQuestion").textContent = "지문으로 데이로그 열기";
-    $("#lockHint").textContent = "기기에 등록된 지문으로 잠금을 풀어요. 생체정보는 기기 밖으로 나가지 않아요.";
+    var native = nativeBiometricAvailable();
+    var enrolled = webAuthnEnrolled();
+    var hint;
+    if (native) hint = "Android BiometricPrompt로 기기에 등록된 지문·얼굴을 확인해요. 생체정보는 기기 밖으로 나가지 않아요.";
+    else if (enrolled && webAuthnSupported()) hint = "WebAuthn 플랫폼 인증으로 기기 지문을 확인해요. 생체정보는 기기 밖으로 나가지 않아요.";
+    else hint = "기기에 등록된 지문으로 잠금을 풀어요. 웹(PWA)에서는 WebAuthn을 지원하면 지문을 확인하고, 지원하지 않는 환경에서는 시안 안내로 동작해요. 생체정보는 기기 밖으로 나가지 않아요.";
+    $("#lockHint").textContent = hint;
     var fp = $("#lockFpBtn"); fp.classList.remove("ok", "busy");
-    $("#lockUnlockBtn").innerHTML = '지문으로 열기 <span>시안용 해제 버튼</span>';
+    var demoBtn = $("#lockUnlockBtn");
+    var demoAllowed = opts.preview || (!native && !(enrolled && webAuthnSupported()));
+    demoBtn.hidden = !demoAllowed;
+    demoBtn.innerHTML = '지문으로 열기 <span>시안용 해제 버튼</span>';
     $("#lockLaterBtn").hidden = !opts.preview;
     lockBodyScroll(true);
   }
@@ -2333,25 +3514,73 @@
     $("#lockOverlay").hidden = true;
     lockBodyScroll(anyOverlayOpen());
   }
+  function unlockSucceeded(method) {
+    var fp = $("#lockFpBtn");
+    fp.classList.remove("busy"); fp.classList.add("ok");
+    $("#lockQuestion").textContent = "잠금이 해제되었어요";
+    setTimeout(function () {
+      hideLock();
+      lock.busy = false;
+      var msg = lock.mode === "preview" ? "잠금 화면 미리보기였어요 · 지문 확인 시 이렇게 열려요" : "지문이 확인되어 잠금을 풀었어요";
+      if (lock.mode !== "preview") {
+        if (method === "native") msg = "BiometricPrompt 지문이 확인되어 잠금을 풀었어요";
+        else if (method === "webauthn") msg = "WebAuthn 지문이 확인되어 잠금을 풀었어요";
+      }
+      toast(msg, { icon: "fingerprint", type: "ok" });
+    }, 380);
+  }
+  function unlockFailed(err) {
+    var fp = $("#lockFpBtn");
+    fp.classList.remove("busy");
+    var ov = $("#lockOverlay");
+    ov.classList.remove("shake"); void ov.offsetWidth; ov.classList.add("shake");
+    var msg = "지문을 확인하지 못했어요";
+    if (err === "timeout") msg = "지문 확인 시간이 초과됐어요";
+    else if (err === "user-cancel" || err === "cancelled" || err === "CANCELED") msg = "지문 확인을 취소했어요";
+    else if (err === "no-biometric" || err === "not-enrolled") msg = "기기에 등록된 지문이 없어요";
+    $("#lockHint").textContent = msg + " · 다시 시도해 주세요";
+    lock.busy = false;
+    toast(msg, { type: "warn", icon: "fingerprint" });
+  }
   function attemptUnlock() {
     if (lock.busy || !lock.visible) return;
     lock.busy = true;
     var fp = $("#lockFpBtn");
     fp.classList.add("busy");
+    // 1) Android APK: 진짜 BiometricPrompt
+    if (nativeBiometricAvailable()) {
+      $("#lockHint").textContent = "지문을 확인하는 중…";
+      requestNativeBiometric(BIOMETRIC_REASON).then(function (r) {
+        if (r.ok) unlockSucceeded("native");
+        else unlockFailed(r.err);
+      });
+      return;
+    }
+    // 2) PWA: WebAuthn 플랫폼 인증(등록된 credential이 있을 때)
+    if (lock.mode !== "preview" && webAuthnEnrolled() && webAuthnSupported()) {
+      $("#lockHint").textContent = "기기 지문으로 확인하는 중…";
+      webAuthnAssert(state.prefs.lock.credentialId).then(function (ok) {
+        if (ok) unlockSucceeded("webauthn");
+        else unlockFailed("CANCELED");
+      });
+      return;
+    }
+    // 3) 일반 웹 폴백: 시안 안내 애니메이션(기존 동작 유지)
     setTimeout(function () {
-      fp.classList.remove("busy"); fp.classList.add("ok");
-      $("#lockQuestion").textContent = "잠금이 해제되었어요";
-      setTimeout(function () {
-        hideLock();
-        lock.busy = false;
-        toast(lock.mode === "preview" ? "잠금 화면 미리보기였어요 · 지문 확인 시 이렇게 열려요" : "지문이 확인되어 잠금을 풀었어요", { icon: "fingerprint", type: "ok" });
-      }, 380);
+      unlockSucceeded("demo");
     }, 620);
   }
   function setBiometric(on) {
     state.prefs.lock.biometric = !!on;
+    if (!on) state.prefs.lock.credentialId = "";
     persistPrefs();
     renderBackup();
+    if (on && !nativeBiometricAvailable()) {
+      // PWA: 플랫폼 인증기가 있으면 WebAuthn credential을 등록해 둔다(없거나 실패하면 시안 폴백).
+      enrollWebAuthn().then(function (credId) {
+        if (credId) { state.prefs.lock.credentialId = credId; persistPrefs(); }
+      });
+    }
     toast(on ? "생체인증 잠금을 켰어요 · 다음에 앱을 열 때 지문을 확인해요" : "생체인증 잠금을 껐어요", { icon: "fingerprint", type: on ? "ok" : "" });
   }
   function setRelock(v) {
@@ -2394,24 +3623,33 @@
     // 검색
     $("#listSearch").addEventListener("input", function (e) {
       state.query = e.target.value;
+      state.listLimit = LIST_PAGE_SIZE;
       $("#searchClear").hidden = !state.query;
       renderListContainer();
     });
     $("#searchClear").addEventListener("click", function () {
-      state.query = ""; $("#listSearch").value = ""; $("#searchClear").hidden = true; renderListContainer(); $("#listSearch").focus();
+      state.query = ""; state.listLimit = LIST_PAGE_SIZE; $("#listSearch").value = ""; $("#searchClear").hidden = true; renderListContainer(); $("#listSearch").focus();
     });
     // 태그 칩 (동적)
     $("#tagChips").addEventListener("click", function (ev) {
       var b = ev.target.closest("[data-tag]"); if (!b) return;
       var tg = b.getAttribute("data-tag");
       state.tag = tg ? tg : null;
+      state.listLimit = LIST_PAGE_SIZE;
       renderTagChips(); renderListContainer();
     });
     // 목록 컨테이너 (동적)
     $("#listContainer").addEventListener("click", function (ev) {
+      var more = ev.target.closest("[data-list-more]");
+      if (more) {
+        var anchor = more.closest(".list-more");
+        state.listLimit = Math.max(LIST_PAGE_SIZE, state.listLimit || LIST_PAGE_SIZE) + LIST_PAGE_SIZE;
+        renderListContainer();
+        return;
+      }
       var row = ev.target.closest("[data-entry]"); if (row) { openDetail(row.getAttribute("data-entry")); return; }
       var nb = ev.target.closest("[data-open-new]"); if (nb) { openComposer({ mode: "new" }); return; }
-      var rf = ev.target.closest("[data-reset-filter]"); if (rf) { state.query = ""; state.tag = null; $("#listSearch").value = ""; $("#searchClear").hidden = true; renderTagChips(); renderListContainer(); return; }
+      var rf = ev.target.closest("[data-reset-filter]"); if (rf) { state.query = ""; state.tag = null; state.listLimit = LIST_PAGE_SIZE; $("#listSearch").value = ""; $("#searchClear").hidden = true; renderTagChips(); renderListContainer(); return; }
       var gb = ev.target.closest("[data-goto-backup]"); if (gb) { setView("backup"); return; }
     });
 
@@ -2449,6 +3687,38 @@
     // 설정·백업 (위임)
     $("#backupContent").addEventListener("click", function (ev) {
       var t = ev.target;
+      // 계정 · Firebase 동기화
+      if (t.closest("#fbSignInBtn")) {
+        cloudSignInEmail(($("#fbEmail") || {}).value, ($("#fbPassword") || {}).value);
+        return;
+      }
+      if (t.closest("#fbSignUpBtn")) {
+        cloudSignUpEmail(($("#fbEmail") || {}).value, ($("#fbPassword") || {}).value);
+        return;
+      }
+      if (t.closest("#fbGoogleBtn")) { cloudSignInGoogle(); return; }
+      if (t.closest("#fbSyncNowBtn")) { manualCloudSync(); return; }
+      if (t.closest("#fbSignOutBtn")) { cloudSignOut(); return; }
+      // R2 Worker URL 설정
+      if (t.closest("#r2SaveBtn")) {
+        var r2 = window.DayLogR2;
+        if (!r2) { toast("r2-client.js를 불러오지 못했어요", { type: "warn", icon: "info" }); return; }
+        var v = ($("#r2WorkerUrl") || {}).value || "";
+        if (String(v).trim() && !r2.validWorkerUrl(v)) { toast("Worker URL 형식이 올바르지 않아요 (https://…workers.dev)", { type: "warn", icon: "info" }); return; }
+        r2.setWorkerUrl(v);
+        cloud.r2Status = ""; cloud.r2Info = ""; cloud.r2Error = "";
+        renderBackup();
+        toast(String(v).trim() ? "R2 Worker URL을 이 브라우저에 저장했어요 · 백업 파일에는 포함되지 않아요" : "R2 Worker URL을 지웠어요 · 로컬(IndexedDB) 폴백으로 동작해요", { icon: "cloud", type: "ok" });
+        return;
+      }
+      if (t.closest("#r2ClearBtn")) {
+        if (window.DayLogR2) window.DayLogR2.clearWorkerUrl();
+        cloud.r2Status = ""; cloud.r2Info = ""; cloud.r2Error = "";
+        renderBackup();
+        toast("R2 Worker 연결을 해제했어요 · 로컬(IndexedDB) 폴백으로 동작해요", { icon: "cloud" });
+        return;
+      }
+      if (t.closest("#r2TestBtn")) { r2TestConnection(); return; }
       if (t.closest("#lockPreviewBtn")) { showLock({ preview: true }); return; }
       if (t.closest("#lockNowBtn")) { showLock({ preview: false }); return; }
       var rl = t.closest("[data-relock]"); if (rl) { setRelock(rl.getAttribute("data-relock")); return; }
@@ -2492,12 +3762,13 @@
       if (t.closest("#verifyBackupBtn")) { toast("무결성 검사 통과 · 일기 " + state.entries.length + "편 · SHA-256 일치", { icon: "shield", type: "ok" }); return; }
       if (t.closest("#r2SlotBtn")) {
         confirmDialog({
-          title: "R2 버킷 연결 슬롯 (시안)", icon: "key", iconClass: "accent", confirmText: "확인", cancelText: null,
-          bodyHtml: "실제 연결은 아직 하지 않았어요.<br><b>1.</b> Cloudflare에 비공개 R2 버킷 생성 (10GB 무료 · 전송료 $0)<br><b>2.</b> R2 API 키는 Cloudflare Worker 환경변수에만 보관<br><b>3.</b> 앱은 로그인 확인 후 Worker에서 <b>5분짜리 임시 서명 URL</b>을 받아 업로드·조회<br><b>4.</b> 프런트엔드 번들·브라우저 저장소에는 키를 절대 넣지 않음"
+          title: "Cloudflare R2 연결 3단계", icon: "key", iconClass: "accent", confirmText: "확인", cancelText: null,
+          bodyHtml: "<b>1.</b> Cloudflare에서 <b>비공개 R2 버킷</b> 생성 (10GB 무료 · 전송료 $0) + R2 API 토큰(Object Read &amp; Write) 발급<br><b>2.</b> 저장소의 <code>cloudflare-worker/</code>에서 <code>wrangler deploy</code> 후 R2 키를 <code>wrangler secret</code>로 넣기 (키는 Worker에만 보관)<br><b>3.</b> 위 <b>R2 Worker URL</b> 칸에 <code>https://daylog-r2-worker.…workers.dev</code> 입력 → 저장 → <b>연결 테스트</b><br>Worker는 Firebase ID 토큰을 검증한 뒤 <b>5분짜리 임시 서명 URL</b>만 발급하고, 프런트엔드에는 R2 키를 절대 넣지 않아요."
         });
         return;
       }
       if (t.closest("#resetSampleBtn")) {
+        if (isRealScope()) { toast("실제 내 일기장 모드에서는 샘플 초기화를 할 수 없어요", { type: "warn", icon: "info" }); return; }
         confirmDialog({ title: "샘플 데이터를 처음 상태로 되돌릴까요?", body: "추가·수정한 일기, 휴지통, 리비전이 지워지고 처음 샘플 18편으로 돌아가요.", confirmText: "되돌리기", danger: true, icon: "rotate" }).then(function (ok) {
           if (!ok) return;
           state.entries = deepCopy(SAMPLE.entries); state.trash = []; state.revs = {}; state.draft = null;
@@ -2506,6 +3777,17 @@
           persistAll(); renderAll(); toast("샘플 데이터를 처음 상태로 되돌렸어요", { icon: "rotate", type: "ok" });
         });
         return;
+      }
+    });
+    $("#backupContent").addEventListener("keydown", function (ev) {
+      if (ev.key !== "Enter") return;
+      var id = ev.target && ev.target.id;
+      if (id === "fbEmail" || id === "fbPassword") {
+        ev.preventDefault();
+        cloudSignInEmail(($("#fbEmail") || {}).value, ($("#fbPassword") || {}).value);
+      } else if (id === "r2WorkerUrl") {
+        ev.preventDefault();
+        r2TestConnection();
       }
     });
     $("#backupContent").addEventListener("change", function (ev) {
@@ -2566,8 +3848,9 @@
         confirmDialog({ title: "이전 버전으로 되돌릴까요?", body: "지금 내용은 이전 버전 목록에 남아 있어요. " + fmtStamp(last.savedAt) + " 저장본으로 돌아가요.", confirmText: "되돌리기", cancelText: "취소", icon: "history", iconClass: "accent" }).then(function (ok) {
           if (!ok) return;
           var cur = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []), savedAt: e.updatedAt || new Date().toISOString() };
-          state.revs[e.id] = revs.slice(0, -1).concat([cur]);
+          state.revs[e.id] = revs.slice(0, -1).concat([cur]).slice(-MAX_REVISIONS);
           e.title = last.title; e.body = last.body; e.date = last.date; e.time = last.time; e.location = last.location; e.weather = last.weather; e.tags = last.tags; e.photos = last.photos;
+          e.rev = (Number(e.rev) || 1) + 1;
           e.updatedAt = new Date().toISOString();
           persistAll(); renderDetail(); renderAll();
           toast("이전 버전으로 되돌렸어요", { icon: "history", type: "ok" });
@@ -2585,6 +3868,8 @@
         var tid = pg.getAttribute("data-purge");
         confirmDialog({ title: "영구 삭제할까요?", body: "이 일기는 이제 되돌릴 수 없어요.", confirmText: "영구 삭제", danger: true, icon: "trash" }).then(function (ok) {
           if (!ok) return;
+          var target = state.trash.find(function (t) { return t.id === tid; });
+          if (target && target.entry) cloudQueueDelete(target.entry.id);
           state.trash = state.trash.filter(function (t) { return t.id !== tid; });
           persistAll(); renderTrash(); renderAll(); toast("영구 삭제했어요", { icon: "trash" });
         });
@@ -2593,6 +3878,7 @@
       if (ev.target.closest("#trashEmptyBtn")) {
         confirmDialog({ title: "휴지통을 모두 비울까요?", body: "보관 중인 일기 " + state.trash.length + "편이 영구 삭제돼요. 되돌릴 수 없어요.", confirmText: "모두 비우기", danger: true, icon: "trash" }).then(function (ok) {
           if (!ok) return;
+          state.trash.forEach(function (t) { if (t.entry) cloudQueueDelete(t.entry.id); });
           state.trash = []; persistAll(); renderTrash(); renderAll(); toast("휴지통을 비웠어요", { icon: "trash" });
         });
       }
@@ -2646,30 +3932,38 @@
      11. 초기화
      ============================================================ */
   function init() {
-    loadState();
     initWeather();
-    applyTheme();
-    bindStatic();
-    renderAll();
-    if (state.prefs.lock.biometric) {
-      // 앱 실행 시 지문 잠금
-      showLock({ preview: false });
-    }
-    // 날씨 자동 불러오기 (실패하면 조용히 폴백: 작성 모달에서 직접 선택)
-    fetchWeather(false);
+    loadState().then(function () {
+      applyTheme();
+      bindStatic();
+      renderAll();
+      if (state.prefs.lock.biometric) {
+        // 앱 실행 시 지문 잠금
+        showLock({ preview: false });
+      }
+      // 날씨 자동 불러오기 (실패하면 조용히 폴백: 작성 모달에서 직접 선택)
+      fetchWeather(false);
+      // Firebase 설정(로그인 세션 복원 포함). 오프라인이면 SDK를 못 불러도 앱은 그대로 동작한다.
+      cloudInit();
+      window.addEventListener("online", function () { if (cloud.user) scheduleCloudPush(300); });
+    }).catch(function (err) {
+      // IndexedDB를 못 여는 특이 환경에서도 샘플 데이터로 최소한 열리게(방어)
+      try { state.entries = deepCopy(SAMPLE.entries); state.trash = []; state.revs = {}; applyTheme(); bindStatic(); renderAll(); } catch (e) {}
+      if (window.console && console.warn) console.warn("DayLog init fallback:", err && err.message ? err.message : err);
+    });
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
 
-  /* 오프라인 PWA: 서비스워커 등록 (시안이므로 실패해도 조용히 무시) */
+  /* 오프라인 PWA: 서비스워커 등록 (실패해도 조용히 무시) */
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       try { navigator.serviceWorker.register("./sw.js").catch(function () {}); } catch (e) {}
     });
   }
 
-  /* 테스트/검증용 훅 (읽기 전용 진단) */
+  /* 테스트/검증용 훅 (읽기 전용 진단 + 스모크용) */
   window.__DAYLOG__ = {
     state: state,
     version: APP_VERSION,
@@ -2685,6 +3979,15 @@
     showLock: showLock,
     hideLock: hideLock,
     summeries: memoriesFor,
-    fmt: { fmtDateLong: fmtDateLong, fmtTime: fmtTime }
+    fmt: { fmtDateLong: fmtDateLong, fmtTime: fmtTime },
+    // v1.1.0 진단 훅
+    idb: idb,
+    cloud: cloud,
+    storage: { flushNow: persistNow, switchScope: switchScope, loadScope: idbLoadScope },
+    cloudApi: { push: cloudPush, pull: pullFromCloud, syncNow: manualCloudSync, bulkUpload: cloudBulkUpload, pendingDeletes: cloudPendingDeletes, queueDelete: cloudQueueDelete, writeMeta: writeCloudMeta },
+    r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload },
+    biometric: { nativeAvailable: nativeBiometricAvailable, requestNative: requestNativeBiometric, webAuthnPlatformAvailable: webAuthnPlatformAvailable },
+    importApi: { merge: mergeImported, parse: parseDayOnePayload },
+    setListLimit: function (n) { state.listLimit = Math.max(LIST_PAGE_SIZE, Number(n) || LIST_PAGE_SIZE); renderListContainer(); }
   };
 })();
