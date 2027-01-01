@@ -3,7 +3,7 @@
 > Day One의 차분한 저널 감성을 바탕에 두고 **‘과거의 오늘’**·**사진이 꽉 찬 캘린더**·**기상청 날씨 스냅샷**·**3패널 스와이프 캘린더**·**전체 일기 PDF 내보내기**·**지문 잠금**·**Cloudflare R2 사진 보관**·**Day One JSON 이사 마법사**를 담은 정적 PWA입니다.
 > 빌드 도구 없이 정적 HTML/CSS/JS로 동작하며, 오프라인에서도 100% 열립니다.
 
-- **버전/상태**: **v1.1.1** — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130% 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장**
+- **버전/상태**: **v1.1.1** (asset **v1.1.3**) — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130% 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)**
 - **공개 배포**: https://kig0402.github.io/daylog/ · 저장소: https://github.com/kig0402/daylog (GitHub Pages · `main` 루트 · HTTPS)
 - **실행**: `python3 -m http.server 8080` 후 `http://localhost:8080/` (또는 아무 정적 서버)
 - **v1.0.1 기능 100% 유지**: 기상청 날씨·일기별 스냅샷, 3패널 캘린더 스와이프, PDF 인쇄 미리보기(`window.print()` → PDF 저장), 휴지통 30일, 잠금 화면, Day One JSON 이사 마법사, JSON/ZIP/Markdown 내보내기
@@ -29,13 +29,15 @@ daylog/
 ├── assets/p01.jpg ~ p19.jpg    # 오프라인 포스트카드 사진 19장
 ├── icon.svg · icon-192.png · icon-512.png
 ├── manifest.webmanifest        # PWA 매니페스트
-├── sw.js                       # 서비스워커 (daylog-v1.1.1, 앱 셸 30개 캐시)
+├── sw.js                       # 서비스워커 (daylog-v1.1.3, 앱 셸 30개 캐시)
 ├── README.md                   # 이 문서
 └── tools/                      # 로컬 검증 전용 (.gitignore로 저장소 제외)
     ├── harness.mjs             # 로컬 서버 + Playwright 오프라인 컨텍스트 하네스
     ├── verify.mjs              # v1.0.1 회귀 132체크 (v1.1.1에서도 132/132 PASS · 테마 토글 경로만 설정 › 화면으로 갱신)
     ├── verify-v110.mjs         # v1.1.0 신규 66체크 (IndexedDB·Firebase 목·3,032편·브리지·R2)
     ├── verify-v111.mjs         # v1.1.1 신규 109체크 (화면 설정·월간 백업·엣지 스와이프·이탈 즉시 자동 저장)
+    ├── verify-v113.mjs         # v1.1.3(asset) 신규 63체크 (AI 삽화 노출 조건·미리보기 모달·붙이기/다시 만들기/취소·배지·삭제·키 설정·닫기 4종)
+    ├── preview-ai.mjs · compose_previews_v113.py · ai-mock1.png · ai-mock2.png  # AI 삽화 미리보기 PNG 캡처/합성(모의 응답)
     ├── firebase-mock.js        # 오프라인 Firebase compat 목 (실제 Firebase 무연결)
     ├── test-worker.mjs         # Cloudflare Worker 단위 테스트 17체크 (SigV4 독립 대조 포함)
     ├── verify-report.json / verify-v110-report.json / verify-v111-report.json / worker-test-report.json
@@ -54,6 +56,20 @@ daylog/
 - **매월 1일 자동 백업** (`설정·백업 › 백업 & 이사`): 스위치 ON/OFF(`localStorage daylog.monthlyBackup.v1`), 매달 처음 앱을 열 때(그 달 미백업 상태) 일기 전체를 **`daylog-latest-backup.json`**으로 1회 자동 다운로드(`lastMonthlyBackupYM`으로 같은 달 중복 방지 · 빈 일기장 0편이면 생략). 완료 토스트의 **[PDF 백업도 열기]** 원탭 버튼으로 PDF 인쇄 미리보기를 열고, *무인 자동 PDF·고정 파일명 덮어쓰기는 앱 네이티브 업데이트(versionCode 3)가 필요*하다고 카드에 안내
 - **좌측 엣지 스와이프 뒤로가기**: `startX <= 28px`에서 오른쪽으로 `dx >= 65px` + 수평 우세(`dx > |dy| * 1.4`)이면 발동. 드래그 중 왼쪽 끝에 반투명 원형 `‹` 인디케이터가 따라 나오고 임계값 통과 시 강조. 우선순위: 확인창 → PDF 미리보기 → 날씨 보정 패널 → 작성/수정 모달 → 상세 → 휴지통 → 캘린더 날짜 시트 → 직전 탭(`tabHistory`) → 목록 탭. 지문 잠금 화면에서는 무시, 캘린더 3패널 스와이프는 `startX > 28px`에서만 시작해 충돌 0
 - **이탈 시 0ms 즉시 자동 저장**: 작성/수정 모달에서 엣지 스와이프 · 바깥 여백(배경) 터치 · ESC · Android 뒤로가기(`popstate` 가드) · `visibilitychange` · `pagehide`로 나갈 때 2초 자동저장을 기다리지 않고 즉시 저장. 새 글은 제목·본문·위치·사진·태그 중 하나라도 있으면 **일기로 즉시 저장**(빈 글은 생성 0, 토스트 `작성 중인 글을 자동 저장했어요`), 수정 글은 **직전 원본을 `revs` 스냅샷에 먼저 보관**한 뒤 변경 내용을 즉시 저장(`변경 내용을 자동 저장했어요`)하고 IndexedDB까지 플러시
+
+## 1.6 v1.1.3 (asset) 핵심 — AI 삽화 (사진 없는 일기 전용 · 미리보기 확인 모달)
+
+- **웹 전용 수정** (`android/`·`.github/`·실제 Firebase 무변경 — APK 재설치 불필요). 에셋 쿼리 `?v=1.1.3`, SW 캐시 `daylog-v1.1.3`.
+- **노출 조건**: 일기 **상세 모달**과 **작성/수정 모달**에서 `photos.length === 0`(사진이 없는 일기)일 때만 조용한 보조 버튼 **`🎨 AI 삽화 만들기`**를 보여줍니다(사진이 있으면 숨김 · 사진을 빼면 다시 표시). 완전 빈 글(제목·본문 모두 없음)이면 모달을 열지 않고 짧은 안내 토스트, 제목만 짧아도 날짜·계절·날씨·장소를 바탕으로 기본 프롬프트가 만들어집니다.
+- **Google Gemini 이미지 생성**: `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent`, 헤더 `x-goog-api-key`, 본문 `contents[0].parts[0].text`(제목·본문 발췌 480자·계절·날씨·장소·화풍·분위기) + `generationConfig.responseModalities ["IMAGE"]` · `imageConfig.aspectRatio "4:3"`. 응답 `candidates[].content.parts[].inlineData`/`inline_data`를 data URL로 읽습니다.
+- **API 키 보관**: 브라우저 `localStorage daylog.geminiApiKey.v1` **에만** 저장(입력칸 password · 저장/해제). JSON·ZIP·PDF 백업 파일과 저장소·코드에는 포함되지 않습니다. 키가 없으면 안내 + **[설정 열기]** 버튼만 보여주고 **가짜 그림을 만들지 않습니다**(Gemini 요청 0건).
+- **설정 › AI 삽화 카드**: 설정·백업 탭의 날씨 카드 아래 — 키 입력/저장/지우기, 상태 문구, 모델·화풍·압축 안내. (저장 시 `daylog.geminiApiKey.v1`, 삽화 생성 시 일기 제목·본문 일부·날씨·장소가 Google Gemini API로 전송됨을 명시)
+- **화풍 3종 + 분위기 한 줄**: `수채화`(기본) · `필름 스케치` · `미니멀 일러스트` 칩 + 선택적 한 줄 분위기 입력. 마지막 선택은 같은 세션에서 유지됩니다.
+- **미리보기 확인 모달 (핵심)**: 생성 중 스피너 → 완성 시 **바로 일기에 저장하지 않고** 큰 미리보기 + `[이 그림 붙이기]` · `[다시 만들기]` · `[취소]` 3버튼. 이 시점 일기 `photos`는 여전히 0장입니다. 미리보기 모달은 **좌측 엣지 스와이프 · 바깥 배경 터치 · ESC · 쓸어내려 닫기 · Android 뒤로가기** 모두 “취소 = 일기 무변경”. 오류(401/403 키, 429 한도, 404 모델, 5xx, 안전 필터 SAFETY, 네트워크)는 모달 안에 안내 + [다시 시도].
+- **`[이 그림 붙이기]`**: 기존 사진 압축 파이프라인과 같은 **WebP 2벌(400px · 1600px, quality 0.82)**로 변환해 `photos[]`에 **`isAiIllustration: true`**(+ `aiStyle`·`aiStyleLabel`·`aiMood`·`aiModel`·`aiGeneratedAt`·`w400`·`w1600`) 메타로 추가. 상세에서 붙이면 직전 원본을 `revs` 스냅샷(최대 20건)에 보관하고 `rev` +1 · `updatedAt` 갱신 · `persistNow()` · 기존 `queueR2PhotoUpload()` 경로 그대로 호출(로그인+Worker 설정 시 R2 업로드). 작성 모달에서는 `ed.photos`에 들어가고 저장/이탈 자동 저장 시 함께 저장됩니다.
+- **`AI 삽화` 배지**: 상세 히어로·갤러리, 목록 카드 썸네일, 캘린더 셀(아주 작게)·날짜 패널 카드, 추억(히어로 카드·타임라인 카드·사진 릴), 작성/수정 타일에서 은은한 유리질 `AI 삽화` 배지로 진짜 촬영 사진과 구분합니다(배지는 `pointer-events:none`).
+- **삭제**: 상세의 **[AI 삽화 지우기]**(직전 원본은 이전 버전 스냅샷에 보관 → 즉시 `photos.length === 0` 복귀 · `🎨 AI 삽화 만들기` 버튼 다시 표시), 작성/수정 모달의 사진 빼기(`×`) — 언제든 삭제 가능.
+- **동기화 메타**: `cloudPhotos()`·`cloudDocToEntry()`·JSON 내보내기(`exportPayload()`)에 `isAiIllustration`·`aiStyle`를 보존합니다. AI 이미지 원본(data URL)은 기존 사진과 동일하게 Firestore 문서에 넣지 않습니다.
 
 ## 2. v1.1.0 핵심 — Firebase 실연동 (하루투두 계정 그대로)
 
@@ -151,7 +167,8 @@ window.onDayLogBiometricResult(ok: boolean, err?: string)
 |---|---|---|
 | `tools/verify.mjs` (v1.0.1 회귀) | **132 / 132 PASS** | 목록·캘린더·추억·작성/수정/삭제/리비전/임시저장·설정·잠금·백업·Day One 병합·JSON/ZIP/MD·PC 레이아웃 + 날씨(D1~D23, K1~K12) + 3패널 스와이프 + PDF(F1~F14, 실제 A4 PDF 텍스트 추출) |
 | `tools/verify-v110.mjs` (v1.1.0 신규) | **66 / 66 PASS** | V1~V7 IndexedDB 마이그레이션·영속성 / F1~F24 Firebase 목 실연동(샘플 분리·merge·rev·충돌 리비전·빈 상태 가드·소프트/영구 삭제·로그아웃/재로그인) / B1~B13 3,032편 파싱·진행률·writeBatch 450×7·더 보기·렌더 성능·새로고침 복원·재업로드 0 / B14~B16 500편 배치 실패 재시도 / N1~N6 DayLogNative 브리지 성공·실패·재시도 / R1~R10 R2 Worker URL·health·Presigned PUT/GET·캐시·토큰/키 거부·로컬 폴백 |
-| `tools/verify-v111.mjs` (v1.1.1 신규) | **109 / 109 PASS** | S1~S7 버전·정적 / T1~T17 테마 시스템 자동·실시간 전환·상태바·마이그레이션·첫 페인트 / F1~F11 글자 크기 게이지 80~130%·저장·넘침 / H1~H10 섹션 헤더 낱글자 0건(100%·130%·22px·PC) / M1~M14 매월 1일 자동 백업(1회 다운로드·중복 0·[PDF 백업도 열기]·빈 일기장 가드) / E1~E25 좌측 엣지 스와이프(인디케이터·우선순위·tabHistory·캘린더 비충돌·잠금 차단) / A1~A22 이탈 즉시 자동 저장(엣지·배경 터치·ESC·pagehide·visibilitychange·popstate·새 글/수정/빈 글·새로고침 보존) |
+| `tools/verify-v111.mjs` (v1.1.1 신규) | **144 / 144 PASS** | S1~S7 버전·정적 / T1~T17 테마 시스템 자동·실시간 전환·상태바·마이그레이션·첫 페인트 / F1~F11 글자 크기 게이지 80~130%·저장·넘침 / H1~H10 섹션 헤더 낱글자 0건(100%·130%·22px·PC) / M1~M14 매월 1일 자동 백업(1회 다운로드·중복 0·[PDF 백업도 열기]·빈 일기장 가드) / E1~E25 좌측 엣지 스와이프(인디케이터·우선순위·tabHistory·캘린더 비충돌·잠금 차단) / A1~A22 이탈 즉시 자동 저장(엣지·배경 터치·ESC·pagehide·visibilitychange·popstate·새 글/수정/빈 글·새로고침 보존) — v1.1.3(asset)에서 S2·S3 정적 버전 문자열만 `?v=1.1.3`으로 갱신 |
+| `tools/verify-v113.mjs` (v1.1.3 asset 신규) | **63 / 63 PASS** | S1~S6 버전·Gemini 스펙·키 저장소·CSS / V1~V7 노출 조건(사진 0장에만 · 빈 글 토스트 · 짧은 글 오픈 · 수정 모달 숨김) / D1~D21 상세 플로우(화풍 3종+분위기 → 생성 중 → 미리보기 photos 0장 → [취소] 무변경 → [다시 만들기] → [이 그림 붙이기] → WebP 2벌·isAiIllustration·rev/스냅샷 → 상세·목록·캘린더·날짜 패널·추억 배지 → 새로고침 유지 → 상세에서 지우기 → 버튼 복귀) / C1~C7 작성 모달 플로우(작성 중 미리보기·붙이기·빼기 복귀·저장·목록 배지) / E1~E7 키 미설정 안내+설정 열기·저장(Enter)·JSON 백업 키 미포함·해제·형식 차단 / F1~F6 미리보기 닫기 4종(ESC·배경·엣지·쓸어내려) 무변경·작성 모달 유지·130% 넘침 0 / G1~G3 401·SAFETY 오류 안내와 다시 시도 / Z1~Z3 오류·넘침 0 |
 | `tools/test-worker.mjs` | **17 / 17 PASS** | `/health` · 무토큰 401 · PUT/GET Presign(SigV4 **독립 계산 서명 일치**) · 5분 만료 상한 · uid 폴더 이탈 403 · 잘못된 키 400 · 만료/aud/iss/서명 변조 401 · JWK 캐시 · CORS · 환경변수 누락 500 · ALLOWED_UIDS · 404 |
 | `tools/offline-sw.mjs` | PASS | 서비스워커 `daylog-v1.1.1` 캐시(30개) → 네트워크 차단 후 새로고침 → 18편·썸네일 정상 |
 | 오류·넘침 | 0 | pageerror 0 · 콘솔 에러 0(외부 날씨 API·gstatic Firebase SDK는 오프라인 목에서 차단되어 생기는 브라우저 네트워크 로그만 하네스에서 제외) · 가로 넘침 0px(모바일/PC·신규 카드·3,032편 목록 포함) |

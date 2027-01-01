@@ -113,6 +113,21 @@
   var WEATHER_CITY_KEY = "daylog.weatherCity.v1";
   var KMA_KEY_STORE = "daylog.kmaKey.v1";
   var WEATHER_CACHE_KEY = "daylog.weatherCache.v1";
+
+  /* ---------- v1.1.3(asset) — AI 삽화 (Google Gemini 이미지 생성) ----------
+     - API 키는 이 브라우저 localStorage(daylog.geminiApiKey.v1)에만 보관한다. 백업 파일·저장소·코드에는 포함하지 않는다.
+     - 생성 결과는 바로 일기에 저장하지 않고, 미리보기에서 [이 그림 붙이기]를 눌렀을 때만 WebP 2벌로 photos[]에 붙인다. */
+  var GEMINI_KEY_STORE = "daylog.geminiApiKey.v1";
+  var GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image";
+  var GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_IMAGE_MODEL + ":generateContent";
+  var AI_STYLES = [
+    { id: "watercolor", label: "수채화", desc: "잔잔한 물감 번짐·종이 질감", prompt: "잔잔한 수채화 물감, 부드러운 번짐과 종이 질감, 따뜻한 자연광" },
+    { id: "film-sketch", label: "필름 스케치", desc: "아날로그 필름 감성·손그림 선", prompt: "아날로그 필름 사진 같은 부드러운 스케치, 은은한 입자감과 따뜻한 색보정, 손그림 선" },
+    { id: "minimal", label: "미니멀 일러스트", desc: "넓은 여백·절제된 파스텔", prompt: "단순한 도형과 넓은 여백의 미니멀 플랫 일러스트, 절제된 파스텔 색감" }
+  ];
+  var aiIllus = { open: false, ctx: null, phase: "setup", style: "watercolor", mood: "", previewSrc: "", previewMime: "", previewAt: "", error: "", attempts: 0, reqSeq: 0, abort: null, attaching: false };
+  function geminiApiKey() { try { return String(localStorage.getItem(GEMINI_KEY_STORE) || "").trim(); } catch (e) { return ""; } }
+  function aiStyleOf(id) { for (var i = 0; i < AI_STYLES.length; i++) if (AI_STYLES[i].id === id) return AI_STYLES[i]; return AI_STYLES[0]; }
   var WEATHER_CACHE_TTL = 45 * 60 * 1000;
   var WEATHER_CITIES = {
     ulsan: { name: "울산", lat: 35.5384, lon: 129.3114, nx: 102, ny: 84, midReg: "11H20000", midTemp: "11H20101" },
@@ -756,6 +771,7 @@
       }
       if (p.alt) o.alt = String(p.alt).slice(0, 200);
       if (p.badge) o.badge = String(p.badge).slice(0, 40);
+      if (p.isAiIllustration) { o.isAiIllustration = true; if (p.aiStyle) o.aiStyle = String(p.aiStyle).slice(0, 24); }
       return o;
     }).filter(Boolean);
   }
@@ -781,8 +797,8 @@
       if (typeof p === "string") { photos.push(p); return; }
       if (!p || typeof p !== "object") return;
       if (p.ref) { photos.push(p.ref); return; }
-      if (p.src) { photos.push({ src: p.src, alt: p.alt || "사진", badge: p.badge || "" }); return; }
-      if (p.r2Key) { photos.push({ r2Key: p.r2Key, alt: p.alt || "사진", badge: p.badge || "" }); return; }
+      if (p.src) { photos.push({ src: p.src, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "" }); return; }
+      if (p.r2Key) { photos.push({ r2Key: p.r2Key, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "" }); return; }
       extraRefs++;
     });
     return {
@@ -1228,7 +1244,7 @@
       var m = PHOTOS[p];
       return m ? { src: m.src, alt: m.alt || "사진" } : null;
     }
-    if (p && p.src) return { src: p.src, alt: p.alt || "사진" };
+    if (p && p.src) return { src: p.src, alt: p.alt || "사진", isAiIllustration: !!p.isAiIllustration };
     return null;
   }
   function entryPhotos(e) { return (e.photos || []).map(resolvePhoto).filter(Boolean); }
@@ -1641,9 +1657,11 @@
     document.documentElement.style.overflow = on ? "hidden" : "";
     document.body.style.overflow = on ? "hidden" : "";
   }
-  function anyOverlayOpen() { return !$("#detailRoot").hidden || !$("#composerRoot").hidden || !$("#trashRoot").hidden || !$("#confirmRoot").hidden || !$("#pdfRoot").hidden; }
+  function anyOverlayOpen() { return !$("#detailRoot").hidden || !$("#composerRoot").hidden || !$("#aiRoot").hidden || !$("#trashRoot").hidden || !$("#confirmRoot").hidden || !$("#pdfRoot").hidden; }
   function closeAllSheets() {
-    $("#detailRoot").hidden = true; $("#composerRoot").hidden = true; $("#trashRoot").hidden = true; $("#pdfRoot").hidden = true;
+    $("#detailRoot").hidden = true; $("#composerRoot").hidden = true; $("#aiRoot").hidden = true; $("#trashRoot").hidden = true; $("#pdfRoot").hidden = true;
+    aiIllus.reqSeq++; aiIllus.open = false; aiIllus.phase = "setup"; aiIllus.previewSrc = ""; aiIllus.attaching = false; aiIllus.ctx = null;
+    if (aiIllus.abort) { try { aiIllus.abort.abort(); } catch (eAb) {} aiIllus.abort = null; }
     state.detailId = null;
     if (state.editor) stopAutosave();
     state.editor = null;
@@ -1697,6 +1715,7 @@
     if (lock.visible) return false;                              // 지문 잠금 화면에서는 발동하지 않음
     if (!$("#confirmRoot").hidden) { closeConfirm(false); return true; }
     if (!$("#pdfRoot").hidden) { closePdfPreview(); return true; }
+    if (!$("#aiRoot").hidden) { closeAiIllustration("edge-swipe"); return true; }
     if (!$("#composerRoot").hidden) {
       var ed = state.editor;
       if (ed && ed.wxOpen) { ed.wxOpen = false; refreshWeatherBadge(); return true; } // 날씨 보정 패널 → 작성/수정 모달 순서
@@ -1770,6 +1789,7 @@
       if (composerGuard.releasing) { composerGuard.releasing = false; composerGuard.pushed = false; return; }
       if (!composerGuard.pushed) return;
       composerGuard.pushed = false;
+      if (!$("#aiRoot").hidden) { closeAiIllustration("popstate"); if (!$("#composerRoot").hidden) pushComposerGuard(); return; }
       if (!$("#composerRoot").hidden) flushComposerOnExit("popstate");
     });
     /* 앱 전환·탭 숨김·페이지 이탈 시에도 작성 글을 즉시 자동 저장 */
@@ -1799,7 +1819,10 @@
     var el = target && target.nodeType === 1 ? target : null;
     if (!el || !el.closest) return null;
     if (el.closest("#pdfRoot, #confirmRoot, #trashRoot")) return null;
-    var detailRoot = $("#detailRoot"), compRoot = $("#composerRoot"), dayPanel = $("#dayPanel");
+    var aiRootEl = $("#aiRoot"), detailRoot = $("#detailRoot"), compRoot = $("#composerRoot"), dayPanel = $("#dayPanel");
+    if (aiRootEl && !aiRootEl.hidden && el.closest("#aiSheet")) {
+      return { key: "ai", sheet: $("#aiSheet"), scroller: $("#aiSheet .ai-scroll"), backdrop: aiRootEl.querySelector(".modal-backdrop"), close: function () { closeAiIllustration("swipe-down"); }, head: ".ai-head" };
+    }
     if (detailRoot && !detailRoot.hidden && el.closest("#detailSheet")) {
       return { key: "detail", sheet: $("#detailSheet"), scroller: $("#detailSheet .detail-scroll"), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); } };
     }
@@ -1815,7 +1838,7 @@
     var t = ev.target;
     if (!t || !t.closest) return false;
     if (t.closest("input, textarea, select, [contenteditable='true'], [data-no-swipe]")) return false;
-    if (t.closest(".detail-actions-bottom, .detail-topbar .dt-actions")) return false; // 하단 버튼줄·상단 수정/삭제 버튼은 드래그 시작 제외
+    if (t.closest(".detail-actions-bottom, .detail-topbar .dt-actions, .ai-actions")) return false; // 하단 버튼줄·상단 수정/삭제 버튼은 드래그 시작 제외
     if (t.closest(ctx.head || ".sheet-grip, .detail-topbar, .comp-head")) return true; // 헤더/핸들은 어디서나
     return !!ctx.scroller && ctx.scroller.scrollTop <= 0;
   }
@@ -2037,7 +2060,7 @@
     var excerpt = String(e.body || "").replace(/\n+/g, " ").trim();
     var thumb = "";
     if (ph.length) {
-      thumb = '<span class="entry-thumb"><img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '" loading="lazy">' + (total > 1 ? '<span class="thumb-count">' + total + "</span>" : "") + "</span>";
+      thumb = '<span class="entry-thumb"><img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '" loading="lazy">' + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-thumb">AI 삽화</span>' : "") + (total > 1 ? '<span class="thumb-count">' + total + "</span>" : "") + "</span>";
     } else if (total > 0) {
       thumb = '<span class="entry-thumb" style="display:grid;place-items:center;color:var(--text-3)">' + icon("image") + (total > 1 ? '<span class="thumb-count">' + total + "</span>" : "") + "</span>";
     }
@@ -2140,7 +2163,7 @@
       var inner = "";
       if (count > 0) {
         cls += " has-photo";
-        if (ph.length) inner += '<img src="' + esc(ph[0].src) + '" alt="" loading="lazy">';
+        if (ph.length) inner += '<img src="' + esc(ph[0].src) + '" alt="" loading="lazy">' + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-cal">AI 삽화</span>' : "");
         else inner += '<span style="position:absolute;inset:0;display:grid;place-items:center;color:#fff;background:linear-gradient(150deg,#4CC0FF,#1D9BF0 60%,#2B6FCB)">' + icon("image") + "</span>";
         inner += '<span class="cal-daynum">' + d + "</span>";
         if (count > 1) inner += '<span class="cal-count">' + count + "</span>";
@@ -2349,7 +2372,7 @@
         var ex = String(e.body || "").replace(/\n+/g, " ").trim();
         var dws = weatherSnapshot(e.weather);
         var dwx = (dws && (dws.label || dws.temp !== null)) ? '<span class="dp-wx">' + esc((dws.icon || "🌤️") + " " + weatherCompactText(dws)) + "</span>" : "";
-        return '<button class="dp-card" type="button" data-entry="' + esc(e.id) + '">' + thumb +
+        return '<button class="dp-card' + (ph.length && ph[0].isAiIllustration ? " is-ai" : "") + '" type="button" data-entry="' + esc(e.id) + '">' + thumb + (ph.length && ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-dp">AI 삽화</span>' : "") +
           '<span class="dp-card-body"><span class="dp-card-title">' + esc(e.title || "(제목 없음)") + "</span>" +
           (ex ? '<span class="dp-card-excerpt">' + esc(ex) + "</span>" : "") +
           '<span class="dp-card-meta">' + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + dwx + "</span></span></button>";
@@ -2402,6 +2425,7 @@
       var e = m.entries[0];
       var ph = entryPhotos(e);
       var img = ph.length ? '<img class="hero-img" src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '">' : '<div class="hero-img" style="background:linear-gradient(150deg,#4CC0FF,#1D9BF0 55%,#2B6FCB)"></div>';
+      if (ph.length && ph[0].isAiIllustration) img += '<span class="ai-badge ai-badge-hero">AI 삽화</span>';
       var count = entryPhotoCount(e);
       var meta = [];
       if (e.location) meta.push('<span>' + icon("pin") + esc(e.location) + "</span>");
@@ -2436,7 +2460,7 @@
         var tws = weatherSnapshot(e.weather);
         var twx = (tws && (tws.label || tws.temp !== null)) ? '<span class="tl-wx" title="' + esc(weatherSourceLabel(tws.source)) + '">' + esc((tws.icon || "🌤️") + " " + weatherCompactText(tws)) + "</span>" : "";
         return '<div class="tl-row"><div class="tl-year"><b>' + y + '</b><span>' + ago + "년 전 오늘</span>" + (found.entries.length > 1 ? "<span>· " + (idx + 1) + "/" + found.entries.length + "</span>" : "") + "</div>" +
-          '<button class="tl-card" type="button" data-entry="' + esc(e.id) + '">' + thumb +
+          '<button class="tl-card' + (ph.length && ph[0].isAiIllustration ? " is-ai" : "") + '" type="button" data-entry="' + esc(e.id) + '">' + thumb + (ph.length && ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-tl">AI 삽화</span>' : "") +
           '<span class="tl-card-body"><span class="tl-card-title">' + esc(e.title || "(제목 없음)") + "</span>" +
           (ex ? '<span class="tl-card-excerpt">' + esc(ex) + "</span>" : "") +
           '<span class="tl-card-meta">' + twx + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + "</span></span></button></div>";
@@ -2449,13 +2473,13 @@
       m.entries.forEach(function (e) {
         var ph = entryPhotos(e);
         ph.forEach(function (x, i) {
-          reel.push({ src: x.src, alt: x.alt, year: m.year, entryId: e.id, more: i === 0 && ph.length > 1 ? ph.length : 0 });
+          reel.push({ src: x.src, alt: x.alt, year: m.year, entryId: e.id, isAi: !!x.isAiIllustration, more: i === 0 && ph.length > 1 ? ph.length : 0 });
         });
       });
     });
     var reelHtml = reel.length
       ? '<div class="photo-grid">' + reel.map(function (r) {
-          return '<button class="reel-item" type="button" data-entry="' + esc(r.entryId) + '" aria-label="' + r.year + "년 사진 " + esc(r.alt) + '"><img src="' + esc(r.src) + '" alt="' + esc(r.alt) + '" loading="lazy"><span class="reel-year">' + r.year + "</span>" + (r.more ? '<span class="reel-more">+' + (r.more - 1) + "</span>" : "") + "</button>";
+          return '<button class="reel-item" type="button" data-entry="' + esc(r.entryId) + '" aria-label="' + r.year + "년 사진 " + esc(r.alt) + '"><img src="' + esc(r.src) + '" alt="' + esc(r.alt) + '" loading="lazy">' + (r.isAi ? '<span class="ai-badge ai-badge-reel">AI 삽화</span>' : "") + '<span class="reel-year">' + r.year + "</span>" + (r.more ? '<span class="reel-more">+' + (r.more - 1) + "</span>" : "") + "</button>";
         }).join("") + "</div>"
       : '<div class="tl-missing">' + icon("image") + "이 날의 사진은 아직 없어요</div>";
 
@@ -2679,6 +2703,21 @@
       '<div class="io-safe-note">' + icon("lock") + "<span>인증키는 <b>이 브라우저(localStorage)에만</b> 보관하고 data.go.kr 기상청 호출에만 사용해요. JSON·ZIP·PDF 백업 파일에는 포함되지 않아요. 키가 없거나 오프라인이면 Open-Meteo 폴백 → 그래도 안 되면 작성 모달의 날씨 배지를 탭해 직접 고를 수 있어요.</span></div>" +
       "</div></div>";
 
+    /* ---- AI 삽화 (Google Gemini 이미지 생성 · v1.1.3 asset) ---- */
+    var hasGKey = !!geminiApiKey();
+    var aiCard =
+      '<div class="card bcard" id="aiCard">' +
+      '<div class="bcard-head"><div class="bcard-ic ai"><svg class="ic"><use href="#i-sparkles"/></svg></div>' +
+      '<div class="bcard-titles"><h3>AI 삽화 <span class="chip chip-line">Google Gemini</span></h3>' +
+      '<p id="aiKeyStatus">' + (hasGKey ? "Gemini API 키 저장됨 · 사진 없는 일기에만 ‘🎨 AI 삽화 만들기’ 버튼이 보여요" : "Gemini API 키 미설정 · 사진 없는 일기의 ‘🎨 AI 삽화 만들기’에서 키를 넣으면 켜져요") + '</p></div></div>' +
+      '<div class="bcard-body">' +
+      '<div class="wx-key-row"><input type="password" id="geminiKeyInp" value="" placeholder="' + (hasGKey ? "API 키 저장됨 · 바꾸려면 새 키를 입력" : "Google AI Studio Gemini API 키 (AIza…)") + '" autocomplete="off" spellcheck="false" aria-label="Gemini API 키"><button class="btn btn-primary btn-sm" type="button" id="geminiKeySaveBtn">저장</button>' +
+      (hasGKey ? '<button class="btn btn-outline btn-sm" type="button" id="geminiKeyClearBtn">키 지우기</button>' : "") +
+      '</div>' +
+      '<div class="io-safe-note">' + icon("lock") + '<span>API 키는 <b>이 브라우저(localStorage daylog.geminiApiKey.v1)에만</b> 보관하고 Google Gemini 이미지 생성 호출에만 써요. JSON·ZIP·PDF 백업 파일과 저장소·코드에는 포함되지 않아요. 삽화를 만들 때 제목·본문 일부·날씨·장소가 Google Gemini API로 전송되고, 결과는 <b>미리보기</b>에서 <b>[이 그림 붙이기]</b>를 눌러야만 일기에 붙어요(붙인 뒤에도 삭제 가능).</span></div>' +
+      '<div class="ai-model-line">' + icon("sparkles") + '<span>모델 <b>' + esc(GEMINI_IMAGE_MODEL) + '</b> · 화풍 3종(수채화 · 필름 스케치 · 미니멀 일러스트) · 붙이면 400px/1600px WebP 2벌로 압축해 <b>AI 삽화</b> 배지와 함께 저장</span></div>' +
+      '</div></div>';
+
     /* ---- R2 저장소 ---- */
     var r2Url = (window.DayLogR2 && window.DayLogR2.getWorkerUrl()) || "";
     var r2Ready = !!(window.DayLogR2 && window.DayLogR2.isConfigured());
@@ -2742,7 +2781,7 @@
 
     cont.innerHTML =
       '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2><p>계정, 잠금, 백업, 저장소, 안전장치를 한곳에서</p></div><span class="bh-ver">v' + APP_VERSION + " · " + (isRealScope() ? "실제 일기장" : "샘플 모드") + '</span></div>' +
-      '<div class="backup-layout"><div class="backup-col">' + screenCard + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + "</div>" +
+      '<div class="backup-layout"><div class="backup-col">' + screenCard + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + aiCard + "</div>" +
       '<div class="backup-col">' + r2Card + safetyCard + footer + "</div></div>";
 
     renderImportArea(true);
@@ -3219,7 +3258,7 @@
     var total = entryPhotoCount(e);
     var hero;
     if (ph.length) {
-      hero = '<div class="detail-hero"><img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '">' + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
+      hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + '"><img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '">' + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
     } else {
       hero = '<div class="detail-hero no-photo"></div>';
     }
@@ -3231,7 +3270,15 @@
     (e.tags || []).forEach(function (t) { metaChips += '<span class="chip chip-accent">#' + esc(t) + "</span>"; });
     var paras = String(e.body || "").split(/\n{2,}/).map(function (p) { return p.trim(); }).filter(Boolean);
     var bodyHtml = paras.length ? paras.map(function (p) { return "<p>" + esc(p).replace(/\n/g, "<br>") + "</p>"; }).join("") : '<p style="color:var(--text-3)">내용이 없어요.</p>';
-    var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x) { return '<figure style="margin:0;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--surface-2)"><img src="' + esc(x.src) + '" alt="' + esc(x.alt) + '" style="width:100%;height:100%;object-fit:cover"></figure>'; }).join("") + "</div>" : "";
+    var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x) { return '<figure style="margin:0;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--surface-2)"><img src="' + esc(x.src) + '" alt="' + esc(x.alt) + '" style="width:100%;height:100%;object-fit:cover">' + (x.isAiIllustration ? '<figcaption class="ai-badge ai-badge-gallery">AI 삽화</figcaption>' : "") + '</figure>'; }).join("") + "</div>" : "";
+    var rawPhotos = e.photos || [];
+    var aiPhotoCount = rawPhotos.filter(function (p) { return p && typeof p === "object" && p.isAiIllustration; }).length;
+    var aiCreateRow = rawPhotos.length === 0
+      ? '<div class="ai-illus-row" id="detailAiRow"><button class="ai-illus-btn" type="button" id="detailAiBtn"><span aria-hidden="true">🎨</span> AI 삽화 만들기</button><span class="ai-illus-hint">사진이 없는 글에만 보여요 · 만든 그림은 미리 보고 붙일 수 있어요</span></div>'
+      : "";
+    var aiRemoveRow = aiPhotoCount
+      ? '<div class="ai-illus-own" id="detailAiOwn"><span class="ai-illus-own-t">' + icon("sparkles") + 'AI 삽화 ' + aiPhotoCount + '장 · 언제든 지울 수 있어요</span><button class="ai-illus-remove" type="button" id="detailAiRemoveBtn">' + icon("trash") + 'AI 삽화 지우기</button></div>'
+      : "";
     var refNote = (e.photoRefs && ph.length === 0) ? '<div class="detail-photo-note">' + icon("image") + "<span>Day One 사진 참조 " + e.photoRefs + "개 — ZIP 백업의 photos 폴더와 함께 가져오면 원본이 연결돼요. 지금은 참조만 보관하고 있어요.</span></div>" : "";
     var revs = state.revs[e.id] || [];
     var revBox = revs.length ? '<div class="rev-box"><div class="rb-ic">' + icon("history") + '</div><div class="rb-text"><b>이전 버전 ' + revs.length + "개 보관 중</b>마지막 수정 전 스냅샷 · " + esc(fmtStamp(revs[revs.length - 1].savedAt)) + '</div><button class="btn btn-outline btn-xs" type="button" id="detailRestoreRev">되돌리기</button></div>' : "";
@@ -3260,7 +3307,7 @@
       '<h2 class="detail-title">' + esc(e.title || "(제목 없음)") + "</h2>" +
       (metaChips ? '<div class="detail-meta">' + metaChips + "</div>" : "") +
       '<div class="detail-text">' + bodyHtml + "</div>" +
-      gallery + refNote + memLink +
+      aiCreateRow + gallery + aiRemoveRow + refNote + memLink +
       '<div class="detail-info">' +
       '<div class="detail-info-row"><span class="di-l">' + icon("pencil") + '출처</span><span class="di-v">' + srcLabel + "</span></div>" +
       '<div class="detail-info-row"><span class="di-l">' + icon("timer") + '마지막 수정</span><span class="di-v">' + esc(fmtStamp(e.updatedAt || e.createdAt)) + "</span></div>" +
@@ -3549,14 +3596,18 @@
     var items = ed.photos.map(function (p, i) {
       return '<div class="cp-item"><div class="cp-img"><img src="' + esc(p.src) + '" alt="' + esc(p.alt || "사진") + '">' +
         '<button class="cp-rm" type="button" data-rmphoto="' + i + '" aria-label="사진 빼기">' + icon("x") + "</button>" +
-        (p.badge ? '<span class="cp-badge">' + esc(p.badge) + "</span>" : (p.orig ? '<span class="cp-badge">DayLog</span>' : "")) + "</div>" +
+        (p.isAiIllustration ? '<span class="cp-badge ai">AI 삽화</span>' : (p.badge ? '<span class="cp-badge">' + esc(p.badge) + "</span>" : (p.orig ? '<span class="cp-badge">DayLog</span>' : ""))) + "</div>" +
         '<div class="cp-meta">' + (p.metaTitle ? "<b>" + esc(p.metaTitle) + "</b>" : '<b>WebP 2벌</b>') + (p.metaSub ? esc(p.metaSub) : "400 · 1600px") + "</div></div>";
     }).join("");
     var refNote = ed.refCount ? '<div class="cp-item"><div class="cp-img" style="display:grid;place-items:center;color:var(--text-3)">' + icon("image") + '</div><div class="cp-meta"><b>참조 ' + ed.refCount + "개</b>Day One</div></div>" : "";
+    /* v1.1.3(asset): 사진이 없는 글(photos.length === 0)에만 조용한 ‘AI 삽화 만들기’ 보조 버튼을 보여준다 */
+    var aiRow = ed.photos.length === 0
+      ? '<div class="ai-illus-inline" id="compAiRow"><button class="ai-illus-btn" type="button" id="compAiCreateBtn"><span aria-hidden="true">🎨</span> AI 삽화 만들기</button><span class="ai-illus-hint">사진이 없는 글에만 보여요 · 만든 그림은 미리 보고 붙일지 결정해요</span></div>'
+      : "";
     wrap.innerHTML = '<div class="comp-photo-grid">' + items + refNote +
       '<button class="cp-add" type="button" id="compAddPhoto">' + icon("image") + "<span>사진 추가</span></button>" +
       '<button class="cp-add sample" type="button" id="compSamplePhoto">' + icon("sparkles") + "<span>샘플 사진</span></button>" +
-      "</div>";
+      "</div>" + aiRow;
     var add = $("#compAddPhoto"); if (add) add.addEventListener("click", function () { $("#compPhotoFile").click(); });
     var smp = $("#compSamplePhoto"); if (smp) smp.addEventListener("click", addSamplePhoto);
     $$("[data-rmphoto]", wrap).forEach(function (b) {
@@ -3754,7 +3805,22 @@
   }
   /* ---------- 작성/수정 내용을 즉시 반영하는 공용 헬퍼 (v1.1.1 자동 저장 공유) ---------- */
   function composerPhotosOut(ed) {
-    return ed.photos.map(function (p) { return p.orig ? p.orig : (p.src ? { src: p.src, alt: p.alt || "사진", badge: p.badge || "", metaTitle: p.metaTitle || "", metaSub: p.metaSub || "" } : null); }).filter(Boolean);
+    return ed.photos.map(function (p) {
+      if (p.orig) return p.orig;
+      if (!p.src) return null;
+      var o = { src: p.src, alt: p.alt || "사진", badge: p.badge || "", metaTitle: p.metaTitle || "", metaSub: p.metaSub || "" };
+      if (p.isAiIllustration) {
+        o.isAiIllustration = true;
+        if (p.aiStyle) o.aiStyle = p.aiStyle;
+        if (p.aiStyleLabel) o.aiStyleLabel = p.aiStyleLabel;
+        if (p.aiMood) o.aiMood = p.aiMood;
+        if (p.aiModel) o.aiModel = p.aiModel;
+        if (p.aiGeneratedAt) o.aiGeneratedAt = p.aiGeneratedAt;
+        if (p.w400 != null) o.w400 = p.w400;
+        if (p.w1600 != null) o.w1600 = p.w1600;
+      }
+      return o;
+    }).filter(Boolean);
   }
   function composerWeatherSnap(ed) {
     var w = weatherSnapshot(ed.weather);
@@ -3816,6 +3882,7 @@
      2초 자동저장을 기다리지 않고 0ms 즉시 저장한다. 빈 글(내용 없음)은 일기를 만들지 않는다. */
   function flushComposerOnExit(reason) {
     var ed = state.editor; if (!ed) return "none";
+    if (aiIllus.open) closeAiIllustration("composer-exit");
     syncEditorFromDom(ed);
     if (ed.mode === "new") {
       if (!composerHasContent(ed)) { closeComposer(); return "empty"; }
@@ -3860,6 +3927,364 @@
       renderAll();
       toast("일기를 저장했어요", { icon: "check", type: "ok" });
     }
+  }
+
+  /* ============================================================
+     6.5 AI 삽화 (v1.1.3 asset) — Google Gemini 이미지 생성 → 미리보기 → [이 그림 붙이기]
+     ------------------------------------------------------------
+     - 사진이 없는 일기(photos.length === 0)에만 ‘🎨 AI 삽화 만들기’ 보조 버튼을 보여준다.
+     - 생성은 fetch(https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent),
+       x-goog-api-key 헤더 + contents[].parts[].text + generationConfig.responseModalities ["IMAGE"] 스펙.
+     - 생성 결과는 바로 일기에 저장하지 않는다. 미리보기 모달에서 [이 그림 붙이기]를 누를 때만
+       기존 압축 파이프라인(400px · 1600px WebP 2벌)으로 변환해 photos[]에 isAiIllustration:true 와 함께 붙인다.
+     - 닫기(취소·ESC·배경·스와이프·뒤로가기)는 모두 “일기 무변경”.
+     ============================================================ */
+  function aiSeasonOf(ds) {
+    var m = parts(ds || today).m;
+    return (m === 12 || m <= 2) ? "겨울" : (m <= 5 ? "봄" : (m <= 8 ? "여름" : "가을"));
+  }
+  function aiContextForEntry(e) {
+    var ws = weatherSnapshot(e.weather);
+    return {
+      source: "detail", entryId: e.id, date: e.date, time: e.time || "",
+      title: e.title || "", body: String(e.body || ""), location: e.location || "",
+      weatherIcon: ws ? (ws.icon || "") : "", weatherText: ws ? weatherCompactText(ws) : ""
+    };
+  }
+  function aiContextForEditor(ed) {
+    syncEditorFromDom(ed);
+    var ws = weatherSnapshot(ed.weather);
+    return {
+      source: "composer", entryId: ed.entryId || null, date: ed.date, time: ed.time || "",
+      title: ed.title || "", body: String(ed.body || ""), location: ed.location || "",
+      weatherIcon: ws ? (ws.icon || "") : "", weatherText: ws ? weatherCompactText(ws) : ""
+    };
+  }
+  function aiContextHasContent(ctx) {
+    var t = String((ctx && ctx.title) || "").trim(); if (t === "(제목 없음)") t = "";
+    var b = String((ctx && ctx.body) || "").trim();
+    return !!(t || b);
+  }
+  function aiPromptFor(ctx, styleId, mood) {
+    var st = aiStyleOf(styleId);
+    var lines = [];
+    lines.push("일기 글에서 영감을 받은 조용하고 따뜻한 분위기의 삽화 한 장을 그려 주세요.");
+    lines.push("화풍: " + st.label + " — " + st.prompt + ".");
+    lines.push("계절: " + aiSeasonOf(ctx.date) + " (" + (ctx.date || today) + ")");
+    if (ctx.weatherText) lines.push("그날의 날씨: " + ((ctx.weatherIcon || "") + " " + ctx.weatherText).trim());
+    if (ctx.location) lines.push("장소: " + ctx.location);
+    var t = String(ctx.title || "").trim(); if (t && t !== "(제목 없음)") lines.push("제목: " + t.slice(0, 80));
+    var b = String(ctx.body || "").replace(/\s+/g, " ").trim(); if (b) lines.push("본문 발췌: " + b.slice(0, 480));
+    var md = String(mood || "").trim(); if (md) lines.push("분위기 조정: " + md.slice(0, 60));
+    lines.push("4:3 가로 구도 한 장. 글자·문장·숫자·워터마크·서명은 넣지 마세요. 사진처럼 지나치게 사실적으로 그리지 말고, 일기의 여백과 감정을 담은 삽화로 표현해 주세요.");
+    return lines.join("\n");
+  }
+  function openAiIllustration(ctx) {
+    if (!ctx) return;
+    if (!aiContextHasContent(ctx)) {
+      toast("제목이나 내용을 먼저 적어주세요 · AI 삽화는 글을 바탕으로 만들어요", { type: "warn", icon: "info", duration: 2600 });
+      return;
+    }
+    aiIllus.open = true; aiIllus.ctx = ctx; aiIllus.error = ""; aiIllus.previewSrc = ""; aiIllus.previewMime = ""; aiIllus.previewAt = "";
+    aiIllus.attempts = 0; aiIllus.attaching = false;
+    if (!aiStyleOf(aiIllus.style)) aiIllus.style = "watercolor";
+    aiIllus.phase = geminiApiKey() ? "setup" : "nokey";
+    renderAiSheet();
+    var root = $("#aiRoot"); if (root) root.hidden = false;
+    lockBodyScroll(true);
+    var sc = $("#aiSheet .ai-scroll"); if (sc) sc.scrollTop = 0;
+  }
+  function closeAiIllustration(reason, attached) {
+    if (!aiIllus.open) return;
+    aiIllus.reqSeq++;
+    if (aiIllus.abort) { try { aiIllus.abort.abort(); } catch (eAb) {} aiIllus.abort = null; }
+    aiIllus.open = false; aiIllus.ctx = null; aiIllus.phase = "setup"; aiIllus.previewSrc = ""; aiIllus.previewMime = "";
+    aiIllus.error = ""; aiIllus.attaching = false;
+    var root = $("#aiRoot"); if (root) root.hidden = true;
+    var sheet = $("#aiSheet"); if (sheet) { sheet.style.transform = ""; sheet.style.transition = ""; sheet.style.animation = ""; sheet.classList.remove("swipe-dragging"); }
+    if (!anyOverlayOpen()) lockBodyScroll(false);
+  }
+  function aiOpenSettingsFromModal() {
+    var src = aiIllus.ctx && aiIllus.ctx.source;
+    closeAiIllustration("settings");
+    /* AI 모달이 열려 있던 아래 모달이 설정 화면을 가리지 않도록 정리한다(취소와 같은 무변경·기존 자동저장 규칙 유지) */
+    if (src === "composer" && !$("#composerRoot").hidden) {
+      var ed = state.editor;
+      if (ed) {
+        if (ed.mode === "new") { try { saveDraftNow(); } catch (eS) {} closeComposer(); }
+        else flushComposerOnExit("ai-settings");
+      }
+    } else if (!$("#detailRoot").hidden) {
+      closeDetail();
+    }
+    setView("backup");
+    setTimeout(function () {
+      var card = $("#aiCard");
+      if (card && card.scrollIntoView) { try { card.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (e) {} }
+      var inp = $("#geminiKeyInp"); if (inp) { try { inp.focus({ preventScroll: true }); } catch (e2) {} }
+    }, 80);
+    toast("설정 › AI 삽화 카드에서 Gemini API 키를 넣어 주세요", { icon: "key", duration: 4200 });
+  }
+  function renderAiSheet() {
+    if (!aiIllus.open) return;
+    var sheet = $("#aiSheet"); if (!sheet) return;
+    var ctx = aiIllus.ctx || {};
+    var phase = aiIllus.phase;
+    var title = phase === "preview" ? "AI 삽화 미리보기" : "AI 삽화 만들기";
+    var titleTxt = (ctx.title && ctx.title !== "(제목 없음)") ? ctx.title : (String(ctx.body || "").trim().slice(0, 26) || "(제목 없음)");
+    var subParts = [];
+    if (ctx.date) subParts.push(fmtDateLong(ctx.date));
+    if (ctx.location) subParts.push(ctx.location);
+    if (ctx.weatherText) subParts.push(((ctx.weatherIcon || "") + " " + ctx.weatherText).trim());
+    var ctxHtml = '<div class="ai-ctx"><span class="ai-ctx-ic" aria-hidden="true">🎨</span><span class="ai-ctx-text"><b>' + esc(titleTxt) + '</b><span class="ai-ctx-sub">' + esc(subParts.join(" · ")) + '</span></span></div>';
+    var body = "";
+    if (phase === "nokey") {
+      body = ctxHtml +
+        '<div class="ai-nokey">' + icon("key") +
+        '<h3>Google Gemini API 키가 필요해요</h3>' +
+        '<p>AI 삽화는 <b>Google Gemini 이미지 생성 API</b>로 진짜 그림을 만들어요. 키는 <b>이 브라우저(localStorage)에만</b> 저장되고 백업 파일·저장소·코드에는 들어가지 않아요.</p>' +
+        '<p>키가 없을 땐 그림을 만들지 않아요 · 가짜 그림을 대신 보여주지 않아요.</p>' +
+        '<div class="ai-nokey-btns"><button class="btn btn-primary btn-sm" type="button" id="aiOpenSettingsBtn">' + icon("key") + '설정 열기</button><button class="btn btn-outline btn-sm" type="button" id="aiCancelBtn">닫기</button></div>' +
+        '</div>';
+    } else if (phase === "generating") {
+      body = ctxHtml +
+        '<div class="ai-generating" id="aiGenerating" role="status" aria-live="polite"><div class="ai-spinner" aria-hidden="true"></div><b>AI가 삽화를 그리고 있어요…</b><span>' + esc(aiStyleOf(aiIllus.style).label) + ' 화풍' + (aiIllus.mood ? ' · ' + esc(aiIllus.mood) : '') + ' · 보통 10~20초 걸려요<br>창을 닫으면 만들지 않아요</span></div>';
+    } else {
+      var stylesHtml = '<div class="ai-section"><div class="ai-sec-head"><b>화풍</b><span>한 가지를 골라요</span></div><div class="ai-styles" role="group" aria-label="화풍">' +
+        AI_STYLES.map(function (st) {
+          var on = st.id === aiIllus.style;
+          return '<button type="button" class="ai-style-chip' + (on ? " on" : "") + '" data-ai-style="' + esc(st.id) + '" aria-pressed="' + (on ? "true" : "false") + '"><b>' + esc(st.label) + '</b><span>' + esc(st.desc) + '</span></button>';
+        }).join("") + '</div></div>' +
+        '<div class="ai-mood"><label for="aiMoodInput">분위기 한 줄 <span>선택 · 비워도 돼요</span></label><input type="text" id="aiMoodInput" maxlength="60" placeholder="예: 노을빛으로 따뜻하게 · 비 오는 골목처럼" value="' + esc(aiIllus.mood || "") + '" autocomplete="off"></div>';
+      if (phase === "preview") {
+        body = ctxHtml + stylesHtml +
+          '<div class="ai-preview" id="aiPreview">' +
+          '<div class="ai-preview-img-wrap"><img id="aiPreviewImg" class="ai-preview-img" src="' + esc(aiIllus.previewSrc) + '" alt="AI 삽화 미리보기"><span class="ai-badge ai-badge-detail">AI 삽화</span></div>' +
+          '<div class="ai-preview-meta"><span class="chip chip-accent">' + esc(aiStyleOf(aiIllus.style).label) + '</span>' + (aiIllus.mood ? '<span class="chip chip-line">' + esc(aiIllus.mood) + '</span>' : "") + '<span class="chip chip-line">' + esc(GEMINI_IMAGE_MODEL) + '</span></div>' +
+          '<p class="ai-preview-q">이 그림을 일기에 붙일까요? <b>아직 일기에는 저장하지 않았어요.</b></p>' +
+          '<div class="ai-actions"><button class="btn btn-primary" type="button" id="aiAttachBtn">' + icon("check") + '이 그림 붙이기</button><button class="btn btn-soft" type="button" id="aiRegenerateBtn">' + icon("rotate") + '다시 만들기</button><button class="btn btn-outline" type="button" id="aiCancelBtn">취소</button></div>' +
+          '</div>';
+      } else if (phase === "error") {
+        body = ctxHtml + stylesHtml +
+          '<div class="ai-error" id="aiError" role="alert">' + icon("info") + '<span>' + esc(aiIllus.error || "삽화를 만들지 못했어요") + '</span></div>' +
+          '<div class="ai-actions"><button class="btn btn-primary" type="button" id="aiRegenerateBtn">' + icon("rotate") + '다시 시도</button><button class="btn btn-outline" type="button" id="aiCancelBtn">닫기</button></div>';
+      } else {
+        body = ctxHtml + stylesHtml +
+          '<div class="ai-actions"><button class="btn btn-primary btn-block" type="button" id="aiGenerateBtn"><span aria-hidden="true">🎨</span> 이 글로 삽화 만들기</button></div>' +
+          '<p class="ai-note">' + esc(GEMINI_IMAGE_MODEL) + ' 모델이 글의 계절·날씨·장소·내용을 바탕으로 그림 한 장을 만들어요. 만든 그림은 <b>미리보기</b>에서 붙일지 결정할 수 있어요.</p>';
+      }
+    }
+    sheet.innerHTML =
+      '<div class="sheet-grip" aria-hidden="true"><span></span></div>' +
+      '<div class="ai-head"><button class="btn btn-ghost" type="button" id="aiCloseBtn">취소</button>' +
+      '<div class="ai-title">' + icon("sparkles") + '<span>' + esc(title) + '</span></div>' +
+      '<span class="ai-head-side">Gemini</span></div>' +
+      '<div class="ai-scroll">' + body + '</div>';
+  }
+  function geminiBlockReason(json) {
+    if (!json) return "";
+    var fb = json.promptFeedback;
+    if (fb && fb.blockReason) return "Google 안전 필터에 걸려 그림을 만들지 못했어요 (" + fb.blockReason + ") · 분위기나 내용을 조금 바꿔 다시 시도해 보세요";
+    var cands = json.candidates || [];
+    for (var i = 0; i < cands.length; i++) {
+      var fr = (cands[i] && cands[i].finishReason) || "";
+      if (fr && fr !== "STOP" && fr !== "MAX_TOKENS") return "그림을 만들지 못했어요 (" + fr + ") · 다른 화풍으로 다시 시도해 보세요";
+    }
+    return "";
+  }
+  function extractGeminiImage(json) {
+    if (!json) return null;
+    var cands = json.candidates || [];
+    for (var i = 0; i < cands.length; i++) {
+      var parts = (cands[i] && cands[i].content && cands[i].content.parts) || [];
+      for (var j = 0; j < parts.length; j++) {
+        var p = parts[j] || {};
+        var inl = p.inlineData || p.inline_data;
+        if (!inl) continue;
+        var raw = String(inl.data || "").replace(/\s+/g, "");
+        if (!raw) continue;
+        var mime = String(inl.mimeType || inl.mime_type || "image/png").toLowerCase();
+        if (mime === "image/jpg") mime = "image/jpeg";
+        if (!/^image\/(png|jpeg|webp|gif)$/.test(mime)) mime = "image/png";
+        return { mime: mime, dataUrl: "data:" + mime + ";base64," + raw };
+      }
+    }
+    return null;
+  }
+  function aiErrorFromStatus(status, txt) {
+    var apiMsg = "";
+    try { var j = JSON.parse(txt); apiMsg = (j && j.error && j.error.message) || ""; } catch (e) {}
+    if (status === 400 && /api key/i.test(apiMsg)) return "API 키가 올바르지 않아요 · 설정 › AI 삽화에서 키를 확인해 주세요";
+    if (status === 400) return "요청 형식 오류예요" + (apiMsg ? " · " + apiMsg.slice(0, 120) : "");
+    if (status === 401 || status === 403) return "API 키가 올바르지 않거나 Gemini API 사용 권한이 없어요 · 설정 › AI 삽화에서 키를 확인해 주세요";
+    if (status === 404) return "이 모델(" + GEMINI_IMAGE_MODEL + ")을 이 키로 쓸 수 없어요 · Google AI Studio에서 사용할 수 있는지 확인해 주세요";
+    if (status === 429) return "요청 한도를 넘었어요 · 잠시 후 다시 시도해 주세요";
+    if (status >= 500) return "Google Gemini 서버가 잠시 응답하지 않아요 · 잠시 후 다시 시도해 주세요";
+    return "삽화를 만들지 못했어요" + (apiMsg ? " · " + apiMsg.slice(0, 120) : " (" + status + ")");
+  }
+  function aiGenerateNow() {
+    if (!aiIllus.open || !aiIllus.ctx) return;
+    if (aiIllus.phase === "generating" || aiIllus.attaching) return;
+    var key = geminiApiKey();
+    if (!key) { aiIllus.phase = "nokey"; renderAiSheet(); return; }
+    var seq = ++aiIllus.reqSeq;
+    var styleId = aiStyleOf(aiIllus.style).id;
+    var mood = String(aiIllus.mood || "").trim();
+    var prompt = aiPromptFor(aiIllus.ctx, styleId, mood);
+    var payload = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "4:3" } }
+    };
+    aiIllus.phase = "generating"; aiIllus.error = ""; aiIllus.previewSrc = "";
+    renderAiSheet();
+    var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    aiIllus.abort = ctrl;
+    var opts = { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(payload) };
+    if (ctrl) opts.signal = ctrl.signal;
+    fetch(GEMINI_ENDPOINT, opts)
+      .then(function (res) { return res.text().then(function (txt) { return { ok: res.ok, status: res.status, txt: txt }; }); })
+      .then(function (r) {
+        if (seq !== aiIllus.reqSeq || !aiIllus.open) return;
+        aiIllus.abort = null;
+        if (!r.ok) throw new Error(aiErrorFromStatus(r.status, r.txt));
+        var json = null;
+        try { json = JSON.parse(r.txt); } catch (eJ) { throw new Error("Gemini 응답을 읽지 못했어요 · 잠시 후 다시 시도해 주세요"); }
+        var img = extractGeminiImage(json);
+        if (!img) { var why = geminiBlockReason(json); throw new Error(why || "응답에 그림이 없어요 · 다른 화풍이나 분위기로 다시 시도해 주세요"); }
+        aiIllus.phase = "preview";
+        aiIllus.previewSrc = img.dataUrl; aiIllus.previewMime = img.mime;
+        aiIllus.previewAt = new Date().toISOString();
+        aiIllus.attempts++;
+        aiIllus.style = styleId; aiIllus.mood = mood;
+        renderAiSheet();
+        var sc = $("#aiSheet .ai-scroll"); if (sc) sc.scrollTop = 0;
+      })
+      .catch(function (err) {
+        if (seq !== aiIllus.reqSeq || !aiIllus.open) return;
+        if (err && err.name === "AbortError") return;
+        aiIllus.abort = null;
+        var msg = (err && err.message) || "";
+        if (!msg || /Failed to fetch|NetworkError|Load failed/i.test(msg)) msg = "인터넷에 연결하지 못했어요 · 연결을 확인하고 다시 시도해 주세요";
+        aiIllus.phase = "error"; aiIllus.error = msg;
+        renderAiSheet();
+      });
+  }
+  /* 미리보기 이미지(data URL) → 기존 사진 파이프라인과 같은 400px · 1600px WebP 2벌 */
+  function makeWebpPairFromDataUrl(dataUrl) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var w0 = img.naturalWidth || 1, h0 = img.naturalHeight || 1;
+          var mk = function (maxW) {
+            var scale = Math.min(1, maxW / w0);
+            var c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(w0 * scale)); c.height = Math.max(1, Math.round(h0 * scale));
+            c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+            return c;
+          };
+          var c400 = mk(400), c1600 = mk(1600);
+          var out = { b400: null, b1600: null };
+          var pending = 2;
+          var done = function () {
+            pending--; if (pending > 0) return;
+            if (!out.b400 || !out.b1600) { reject(new Error("webp")); return; }
+            var fr = new FileReader();
+            fr.onload = function () {
+              resolve({ src400: fr.result, b400: out.b400.size, b1600: out.b1600.size, kb400: Math.max(1, Math.round(out.b400.size / 1024)), kb1600: Math.max(1, Math.round(out.b1600.size / 1024)), w: w0, h: h0 });
+            };
+            fr.onerror = function () { reject(new Error("read")); };
+            fr.readAsDataURL(out.b400);
+          };
+          c400.toBlob(function (b) { out.b400 = b; done(); }, "image/webp", 0.82);
+          c1600.toBlob(function (b) { out.b1600 = b; done(); }, "image/webp", 0.82);
+        } catch (e) { reject(e); }
+      };
+      img.onerror = function () { reject(new Error("image")); };
+      img.src = dataUrl;
+    });
+  }
+  function aiIllustrationPhoto(pair, styleId, mood) {
+    var st = aiStyleOf(styleId);
+    return {
+      src: pair.src400, alt: "AI 삽화", badge: "AI 삽화",
+      metaTitle: "400px · " + pair.kb400 + "KB / 1600px · " + pair.kb1600 + "KB",
+      metaSub: "AI 삽화 · " + st.label + (mood ? " · " + mood : "") + " · " + pair.w + "×" + pair.h + " → WebP",
+      w400: pair.b400, w1600: pair.b1600,
+      isAiIllustration: true, aiStyle: st.id, aiStyleLabel: st.label,
+      aiMood: mood || "", aiModel: GEMINI_IMAGE_MODEL, aiGeneratedAt: aiIllus.previewAt || new Date().toISOString()
+    };
+  }
+  function attachAiIllustration() {
+    if (!aiIllus.open || aiIllus.phase !== "preview" || !aiIllus.previewSrc || aiIllus.attaching) return;
+    var ctx = aiIllus.ctx || {};
+    var target = null;
+    if (ctx.source === "composer") {
+      if (!state.editor) { toast("작성 중인 일기가 닫혀 있어 붙이지 못했어요", { type: "warn", icon: "info" }); return; }
+      target = { kind: "composer", ed: state.editor };
+    } else {
+      var e = state.entries.find(function (x) { return x.id === ctx.entryId; });
+      if (!e) { toast("일기를 찾지 못해 붙이지 못했어요", { type: "warn", icon: "info" }); return; }
+      target = { kind: "detail", entry: e };
+    }
+    var styleId = aiStyleOf(aiIllus.style).id;
+    var mood = String(aiIllus.mood || "").trim();
+    var srcData = aiIllus.previewSrc;
+    var previewAt = aiIllus.previewAt;
+    aiIllus.attaching = true;
+    var btn = $("#aiAttachBtn"); if (btn) { btn.disabled = true; btn.innerHTML = icon("timer") + "붙이는 중…"; }
+    makeWebpPairFromDataUrl(srcData).then(function (pair) {
+      var photo = aiIllustrationPhoto(pair, styleId, mood);
+      if (previewAt) photo.aiGeneratedAt = previewAt;
+      if (target.kind === "composer") {
+        var ed = target.ed;
+        ed.photos = ed.photos || [];
+        ed.photos.push(photo);
+        renderCompPhotos();
+        markDirty();
+        if (ed.mode === "new") { try { saveDraftNow(); } catch (eD) {} }
+        closeAiIllustration("attached", true);
+        toast("AI 삽화를 글에 넣었어요 · 저장하거나 나가면 일기에 함께 붙어요", { icon: "sparkles", type: "ok" });
+      } else {
+        var e2 = target.entry;
+        var nowIso = new Date().toISOString();
+        /* 직전 원본을 리비전 스냅샷으로 먼저 보관(최대 20건) — 붙인 뒤에도 되돌리기·삭제 가능 */
+        var snap = { title: e2.title, body: e2.body, date: e2.date, time: e2.time, location: e2.location, weather: deepCopy(e2.weather || {}), tags: (e2.tags || []).slice(), photos: deepCopy(e2.photos || []), savedAt: e2.updatedAt || nowIso, rev: Number(e2.rev) || 1 };
+        state.revs[e2.id] = (state.revs[e2.id] || []).concat([snap]).slice(-MAX_REVISIONS);
+        e2.photos = (e2.photos || []).concat([photo]);
+        e2.rev = (Number(e2.rev) || 1) + 1;
+        e2.updatedAt = nowIso;
+        persistAll();
+        try { persistNow(); } catch (eP) {}
+        queueR2PhotoUpload(e2);
+        closeAiIllustration("attached", true);
+        if (state.detailId === e2.id) renderDetail();
+        renderAll();
+        toast("AI 삽화를 일기에 붙였어요 · ‘AI 삽화’ 배지가 함께 표시돼요", { icon: "sparkles", type: "ok" });
+      }
+    }).catch(function () {
+      aiIllus.attaching = false;
+      if (aiIllus.open) { aiIllus.phase = "error"; aiIllus.error = "그림을 WebP로 바꾸지 못했어요 · 다시 만들어 주세요"; renderAiSheet(); }
+    });
+  }
+  function removeAiIllustrationFromDetail() {
+    var e = state.entries.find(function (x) { return x.id === state.detailId; });
+    if (!e) return;
+    var before = e.photos || [];
+    var idx = -1;
+    for (var i = 0; i < before.length; i++) { if (before[i] && typeof before[i] === "object" && before[i].isAiIllustration) { idx = i; break; } }
+    if (idx < 0) return;
+    var nowIso = new Date().toISOString();
+    var snap = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(before), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
+    state.revs[e.id] = (state.revs[e.id] || []).concat([snap]).slice(-MAX_REVISIONS);
+    e.photos = before.slice(0, idx).concat(before.slice(idx + 1));
+    e.rev = (Number(e.rev) || 1) + 1;
+    e.updatedAt = nowIso;
+    persistAll();
+    try { persistNow(); } catch (eP2) {}
+    renderDetail();
+    renderAll();
+    toast("AI 삽화를 지웠어요 · 사진 없는 일기로 돌아왔어요", { icon: "trash" });
   }
 
   /* ============================================================
@@ -3915,7 +4340,9 @@
           location: e.location || "", weather: e.weather || null, tags: e.tags || [],
           photos: (e.photos || []).map(function (p) {
             if (typeof p === "string") { var m = PHOTOS[p]; return m ? { ref: p, src: m.src, alt: m.alt } : { ref: p }; }
-            return { src: p.src && p.src.length < 300 ? p.src : "(embedded image)", alt: p.alt || "" };
+            var outP = { src: p.src && p.src.length < 300 ? p.src : "(embedded image)", alt: p.alt || "" };
+            if (p.isAiIllustration) { outP.isAiIllustration = true; if (p.aiStyle) outP.aiStyle = p.aiStyle; }
+            return outP;
           }),
           photoRefs: e.photoRefs || 0, source: e.source || "daylog",
           createdAt: e.createdAt || null, updatedAt: e.updatedAt || null
@@ -4487,6 +4914,21 @@
         fetchWeather(true);
         return;
       }
+      if (t.closest("#geminiKeySaveBtn")) {
+        var gInp = $("#geminiKeyInp"); var gVal = gInp ? String(gInp.value || "").trim() : "";
+        if (!gVal) { toast("Gemini API 키를 먼저 입력해 주세요", { type: "warn", icon: "info" }); return; }
+        if (/\s/.test(gVal) || gVal.length < 10) { toast("Gemini API 키 형식을 확인해 주세요", { type: "warn", icon: "info" }); return; }
+        try { localStorage.setItem(GEMINI_KEY_STORE, gVal); } catch (e) {}
+        renderBackup();
+        toast("Gemini API 키를 이 브라우저에 저장했어요 · 백업 파일에는 포함되지 않아요", { icon: "key", type: "ok" });
+        return;
+      }
+      if (t.closest("#geminiKeyClearBtn")) {
+        try { localStorage.removeItem(GEMINI_KEY_STORE); } catch (e) {}
+        renderBackup();
+        toast("Gemini API 키를 지웠어요 · AI 삽화는 키를 다시 넣기 전까지 만들지 않아요", { icon: "key" });
+        return;
+      }
       if (t.closest("#weatherRefreshBtn")) {
         fetchWeather(true);
         toast("날씨를 다시 불러와요", { icon: "rotate" });
@@ -4523,6 +4965,9 @@
       } else if (id === "r2WorkerUrl") {
         ev.preventDefault();
         r2TestConnection();
+      } else if (id === "geminiKeyInp") {
+        ev.preventDefault();
+        var gs = $("#geminiKeySaveBtn"); if (gs) gs.click();
       }
     });
     $("#backupContent").addEventListener("input", function (ev) {
@@ -4583,6 +5028,12 @@
       if (ev.target.closest("#detailDeleteBtn") || ev.target.closest("#detailDeleteBtn2")) {
         var id2 = state.detailId; deleteEntryFlow(id2); return;
       }
+      if (ev.target.closest("#detailAiBtn")) {
+        var eAi = state.entries.find(function (x) { return x.id === state.detailId; });
+        if (eAi) openAiIllustration(aiContextForEntry(eAi));
+        return;
+      }
+      if (ev.target.closest("#detailAiRemoveBtn")) { removeAiIllustrationFromDetail(); return; }
       if (ev.target.closest("#detailRestoreRev")) {
         var e = state.entries.find(function (x) { return x.id === state.detailId; });
         if (!e) return;
@@ -4603,7 +5054,27 @@
     });
     // 작성 시트
     /* v1.1.1 — 바깥 여백(배경) 터치로 나가도 즉시 자동 저장 (엣지 스와이프·뒤로가기와 동일한 flush) */
-    $("#composerRoot").addEventListener("click", function (ev) { if (ev.target.closest(".modal-backdrop")) { flushComposerOnExit("backdrop"); } });
+    $("#composerRoot").addEventListener("click", function (ev) {
+      if (ev.target.closest(".modal-backdrop")) { flushComposerOnExit("backdrop"); return; }
+      if (ev.target.closest("#compAiCreateBtn")) { if (state.editor) openAiIllustration(aiContextForEditor(state.editor)); return; }
+    });
+    // AI 삽화 모달 (화풍 선택 → 생성 중 → 미리보기에서 붙이기/다시 만들기/취소)
+    $("#aiRoot").addEventListener("click", function (ev) {
+      if (ev.target.closest(".modal-backdrop") || ev.target.closest("#aiCloseBtn")) { closeAiIllustration("close"); return; }
+      if (ev.target.closest("#aiCancelBtn")) { closeAiIllustration("cancel"); return; }
+      var aist = ev.target.closest("[data-ai-style]");
+      if (aist) { aiIllus.style = aiStyleOf(aist.getAttribute("data-ai-style")).id; renderAiSheet(); return; }
+      if (ev.target.closest("#aiOpenSettingsBtn")) { aiOpenSettingsFromModal(); return; }
+      if (ev.target.closest("#aiGenerateBtn") || ev.target.closest("#aiRegenerateBtn")) { aiGenerateNow(); return; }
+      if (ev.target.closest("#aiAttachBtn")) { attachAiIllustration(); return; }
+    });
+    $("#aiRoot").addEventListener("input", function (ev) {
+      if (ev.target && ev.target.id === "aiMoodInput") aiIllus.mood = String(ev.target.value || "").slice(0, 60);
+    });
+    $("#aiRoot").addEventListener("keydown", function (ev) {
+      if (ev.key !== "Enter") return;
+      if (ev.target && ev.target.id === "aiMoodInput") { ev.preventDefault(); aiGenerateNow(); }
+    });
     // 휴지통 시트
     $("#trashRoot").addEventListener("click", function (ev) {
       if (ev.target.closest(".modal-backdrop") || ev.target.closest("#trashCloseBtn")) { closeTrash(); return; }
@@ -4642,6 +5113,7 @@
       if (!$("#confirmRoot").hidden) { closeConfirm(false); return; }
       if (lock.visible && lock.mode === "preview") { hideLock(); return; }
       if (!$("#pdfRoot").hidden) { closePdfPreview(); return; }
+      if (!$("#aiRoot").hidden) { closeAiIllustration("esc"); return; }
       if (!$("#trashRoot").hidden) { closeTrash(); return; }
       if (!$("#detailRoot").hidden) { closeDetail(); return; }
       if (!$("#composerRoot").hidden) { flushComposerOnExit("esc"); return; }
@@ -4741,6 +5213,14 @@
     themeApi: { set: setTheme, resolved: resolvedTheme, current: function () { return state.prefs.theme; } },
     fontApi: { get: function () { return state.fontScale; }, set: setFontScale, step: stepFontScale },
     edgeApi: { action: edgeBackAction, tabHistory: function () { return tabHistory.slice(); }, state: edgeBack, zone: EDGE_ZONE, dist: EDGE_DIST, slope: EDGE_SLOPE, flushComposer: flushComposerOnExit },
-    monthlyApi: { get: function () { return deepCopy(state.monthly); }, due: monthlyBackupDue, run: maybeRunMonthlyBackup, setEnabled: setMonthlyEnabled, file: MONTHLY_BACKUP_FILE }
+    monthlyApi: { get: function () { return deepCopy(state.monthly); }, due: monthlyBackupDue, run: maybeRunMonthlyBackup, setEnabled: setMonthlyEnabled, file: MONTHLY_BACKUP_FILE },
+    // v1.1.3(asset) AI 삽화 진단 훅
+    aiApi: {
+      get: function () { return { open: aiIllus.open, phase: aiIllus.phase, style: aiIllus.style, mood: aiIllus.mood, previewSrc: aiIllus.previewSrc, previewMime: aiIllus.previewMime, error: aiIllus.error, attempts: aiIllus.attempts, attaching: aiIllus.attaching, ctx: deepCopy(aiIllus.ctx || null) }; },
+      open: openAiIllustration, openEntry: function (id) { var e = state.entries.find(function (x) { return x.id === id; }); if (e) openAiIllustration(aiContextForEntry(e)); },
+      openComposer: function () { if (state.editor) openAiIllustration(aiContextForEditor(state.editor)); },
+      close: closeAiIllustration, generate: aiGenerateNow, attach: attachAiIllustration, removeDetail: removeAiIllustrationFromDetail,
+      promptFor: aiPromptFor, keyStore: GEMINI_KEY_STORE, model: GEMINI_IMAGE_MODEL, endpoint: GEMINI_ENDPOINT, styles: AI_STYLES
+    }
   };
 })();

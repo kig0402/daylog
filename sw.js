@@ -2,15 +2,15 @@
  * 앱 셸 + 로컬 샘플 사진 + r2-client.js를 캐시해서 인터넷 없이도 100% 열린다.
  * (Firebase SDK·Worker 통신은 외부 출처이므로 캐시하지 않는다 — 오프라인에서도 앱은 로컬/샘플 모드로 열린다.)
  */
-const CACHE = "daylog-v1.1.2";
+const CACHE = "daylog-v1.1.3";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.1.2",
+  "./styles.css?v=1.1.3",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.1.2",
-  "./app.js?v=1.1.2",
+  "./r2-client.js?v=1.1.3",
+  "./app.js?v=1.1.3",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",
