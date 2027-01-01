@@ -29,21 +29,59 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
-        working-directory: android
-        run: gradle assembleDebug --no-daemon
-
-      - name: Prepare APK filename
+      - name: Check release signing secrets
+        env:
+          DAYLOG_KEYSTORE_BASE64: ${{ secrets.DAYLOG_KEYSTORE_BASE64 }}
+          DAYLOG_KEYSTORE_PASSWORD: ${{ secrets.DAYLOG_KEYSTORE_PASSWORD }}
+          DAYLOG_KEY_ALIAS: ${{ secrets.DAYLOG_KEY_ALIAS }}
+          DAYLOG_KEY_PASSWORD: ${{ secrets.DAYLOG_KEY_PASSWORD }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk daylog-debug.apk
-          ls -l daylog-debug.apk
-          sha256sum daylog-debug.apk
+          missing=0
+          for v in DAYLOG_KEYSTORE_BASE64 DAYLOG_KEYSTORE_PASSWORD DAYLOG_KEY_ALIAS DAYLOG_KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Missing GitHub Actions secret: $v"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 1; fi
+          echo "All release signing secrets are present."
+
+      - name: Restore fixed release keystore
+        env:
+          DAYLOG_KEYSTORE_BASE64: ${{ secrets.DAYLOG_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s' "$DAYLOG_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/keys/daylog-release.jks"
+          chmod 600 "$RUNNER_TEMP/keys/daylog-release.jks"
+          sha256sum "$RUNNER_TEMP/keys/daylog-release.jks"
+
+      - name: Build Release APK (fixed signing key)
+        working-directory: android
+        env:
+          DAYLOG_KEYSTORE_PATH: ${{ runner.temp }}/keys/daylog-release.jks
+          DAYLOG_KEYSTORE_PASSWORD: ${{ secrets.DAYLOG_KEYSTORE_PASSWORD }}
+          DAYLOG_KEY_ALIAS: ${{ secrets.DAYLOG_KEY_ALIAS }}
+          DAYLOG_KEY_PASSWORD: ${{ secrets.DAYLOG_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Prepare APK, verify fixed signature, print hashes
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          cp "$APK" daylog-release.apk
+          ls -l daylog-release.apk
+          echo "--- APK SHA-256 ---"
+          sha256sum daylog-release.apk
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -1)
+          echo "apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs daylog-release.apk | tee apk-signature.txt
+          echo "--- Signing certificate SHA-256 digest (constant across rebuilds) ---"
+          grep "Signer #1 certificate SHA-256 digest" apk-signature.txt
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: daylog-android-apk
-          path: daylog-debug.apk
+          name: daylog-android-release-apk
+          path: daylog-release.apk
           retention-days: 30
 
       - name: Publish Latest APK Release
@@ -53,11 +91,18 @@ jobs:
           name: 데이로그 DayLog Android APK
           body: |
             데이로그(DayLog) 최신 안드로이드 APK입니다.
+            - **고정 서명 키 Release APK** (`daylog-release.apk`, `assembleRelease`)입니다.
             - 패키지명: `com.daylog.app`
-            - 버전: `versionName 1.1.0` (`versionCode 1`)
+            - 버전: `versionName 1.1.0` (`versionCode 2`)
+            - 서명 인증서(고정): `CN=DayLog, O=kig0402, C=KR` / SHA-256 `1D:B4:F3:9C:62:9A:6B:9E:38:BD:05:73:48:06:19:F7:36:4B:D7:3E:4B:4A:A6:EE:84:F0:30:1F:0A:64:4E:AE`
             - GitHub Pages(`https://kig0402.github.io/daylog/`)를 WebView로 불러오는 래퍼라, 웹만 고치면 재설치 없이 반영됩니다.
-            - 진짜 안드로이드 지문인식(`BiometricPrompt`, `window.DayLogNative`) · 파일 선택(Day One JSON·사진) · 인쇄/PDF 저장(`window.print()`) · blob 다운로드 저장 · 뒤로가기 · 테마 연동 상태바 포함
-            - 표준 debug 서명 빌드입니다.
-          files: daylog-debug.apk
+            - 이전 debug 서명 APK(`daylog-debug.apk`)를 설치했다면 서명이 달라 한 번은 삭제 후 설치해야 합니다. 이후 업데이트부터는 덮어쓰기 설치가 됩니다.
+          files: daylog-release.apk
           make_latest: true
           overwrite_files: true
+
+      - name: Remove old debug APK asset
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete-asset latest-apk daylog-debug.apk -R "${{ github.repository }}" --yes
