@@ -3,7 +3,7 @@
 > Day One의 차분한 저널 감성을 바탕에 두고 **‘과거의 오늘’**·**사진이 꽉 찬 캘린더**·**기상청 날씨 스냅샷**·**3패널 스와이프 캘린더**·**전체 일기 PDF 내보내기**·**지문 잠금**·**Cloudflare R2 사진 보관**·**Day One JSON 이사 마법사**를 담은 정적 PWA입니다.
 > 빌드 도구 없이 정적 HTML/CSS/JS로 동작하며, 오프라인에서도 100% 열립니다.
 
-- **버전/상태**: **v1.1.1** (asset **v1.1.4**) — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130%·5% 단위 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)** + **실기기 터치 쓸어내려 닫기/엣지 스와이프 보강 · 잠금 화면 자동 지문인식 · 서비스워커 Network-First 자동 갱신**
+- **버전/상태**: **v1.1.1** (asset **v1.1.5**) — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130%·5% 단위 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)** + **실기기 터치 쓸어내려 닫기/엣지 스와이프 보강 · 잠금 화면 자동 지문인식 · 서비스워커 Network-First 자동 갱신** + **캘린더 날짜 테두리 잘림 수정 · 년월 터치 날짜 이동 팝업 · 캘린더 탭 재터치 오늘 복귀 · 추억 날짜(월·일) 선택 · Android 시스템 뒤로가기 통합 가드 · 캘린더 셀 날씨 제거 · 캘린더 좌우 스와이프 최적화(touch·rAF·transitionend·패널 재사용)**
 - **공개 배포**: https://kig0402.github.io/daylog/ · 저장소: https://github.com/kig0402/daylog (GitHub Pages · `main` 루트 · HTTPS)
 - **실행**: `python3 -m http.server 8080` 후 `http://localhost:8080/` (또는 아무 정적 서버)
 - **v1.0.1 기능 100% 유지**: 기상청 날씨·일기별 스냅샷, 3패널 캘린더 스와이프, PDF 인쇄 미리보기(`window.print()` → PDF 저장), 휴지통 30일, 잠금 화면, Day One JSON 이사 마법사, JSON/ZIP/Markdown 내보내기
@@ -29,7 +29,7 @@ daylog/
 ├── assets/p01.jpg ~ p19.jpg    # 오프라인 포스트카드 사진 19장
 ├── icon.svg · icon-192.png · icon-512.png
 ├── manifest.webmanifest        # PWA 매니페스트
-├── sw.js                       # 서비스워커 (daylog-v1.1.4, 앱 셸 30개 캐시 · HTML/JS/CSS는 Network-First · 이미지만 Cache-First)
+├── sw.js                       # 서비스워커 (daylog-v1.1.5, 앱 셸 30개 캐시 · HTML/JS/CSS는 Network-First · 이미지만 Cache-First)
 ├── README.md                   # 이 문서
 └── tools/                      # 로컬 검증 전용 (.gitignore로 저장소 제외)
     ├── harness.mjs             # 로컬 서버 + Playwright 오프라인 컨텍스트 하네스
@@ -38,6 +38,8 @@ daylog/
     ├── verify-v111.mjs         # v1.1.1 신규 109체크 (화면 설정·월간 백업·엣지 스와이프·이탈 즉시 자동 저장)
     ├── verify-v113.mjs         # v1.1.3(asset) 신규 63체크 (AI 삽화 노출 조건·미리보기 모달·붙이기/다시 만들기/취소·배지·삭제·키 설정·닫기 4종)
     ├── verify-v114.mjs         # v1.1.4(asset) 신규 72체크 (실제 터치(CDP)·쓸어내려 닫기·엣지 스와이프 x=36·잠금 자동 지문인식·SW Network-First·오프라인 폴백)
+    ├── verify-v115.mjs         # v1.1.5(asset) 신규 90체크 (테두리 잘림 0px·날짜 이동 팝업·탭 재터치 오늘 복귀·추억 날짜 선택·시스템 뒤로가기 통합 가드·셀 날씨 제거·스와이프 최적화)
+    ├── preview-v115.mjs · compose_previews_v115.py  # v1.1.5 미리보기 PNG 캡처/합성
     ├── preview-ai.mjs · compose_previews_v113.py · ai-mock1.png · ai-mock2.png  # AI 삽화 미리보기 PNG 캡처/합성(모의 응답)
     ├── firebase-mock.js        # 오프라인 Firebase compat 목 (실제 Firebase 무연결)
     ├── test-worker.mjs         # Cloudflare Worker 단위 테스트 17체크 (SigV4 독립 대조 포함)
@@ -79,6 +81,17 @@ daylog/
 - **좌측 엣지 스와이프 보강**: `EDGE_ZONE` 28px → **48px**, `EDGE_DIST` 65px → **55px**. 터치는 touch 이벤트(`touchmove { passive:false }`)로 수평 오른쪽 스와이프 순간 `preventDefault()` + `‹` 인디케이터 표시. 캘린더 3패널 스와이프(`calPager`)는 같은 `EDGE_ZONE`(48px) 상수로 자동 양보해 중앙 영역(`x > 48px`) 월 이동은 그대로. 지문 잠금 화면에서는 비활성.
 - **잠금 화면 자동 지문인식**: `showLock()`이 열리면(앱 첫 실행·백그라운드 복귀 재잠금 포함) `[지문으로 열기]`를 누르지 않아도 **네이티브 `BiometricPrompt`(`requestNativeBiometric`)를 1회 자동 호출**(WebView 포커스 준비 뒤 120ms). 동일 잠금 세션에서 자동 호출은 딱 1회(`lock.autoPrompted`) — 취소/실패 후 자동 재호출 0회, 버튼으로 재시도. `lock.busy`(지문 창이 이미 떠 있음) 중복 호출 금지. `document.hidden`(백그라운드)에서 잠겼을 때는 즉시 호출하지 않고 `visibilitychange` 복귀 시 1회 자동 호출. 브라우저(네이티브 브리지 없음)에서는 자동 호출하지 않고 기존 WebAuthn·버튼 유지.
 - **서비스워커 Network-First(구버전 캐시 고착 수정)**: `sw.js`가 앱 셸(`index.html`·`app.js`·`styles.css`·`r2-client.js`·`manifest`·navigate 요청)을 `fetch(req, { cache: "no-store" })` **Network-First**로 받아 성공 시 캐시를 갱신하고, 오프라인/실패 시에만 캐시 폴백(이미지 `assets/*`·`icon*`은 Cache-First 유지). `app.js`는 `register("./sw.js", { updateViaCache: "none" })` + `reg.update()`로 새 SW를 즉시 확인하고, `controllerchange`에서 **기존 SW → 새 SW 교체일 때만**(최초 설치/`clients.claim` 무시 · `swReloaded` 1회 가드 · 작성 모달 `state.editor` 열려 있으면 보류) `location.reload()`로 자동 새로고침.
+
+## 1.8 v1.1.5 (asset) 핵심 — 캘린더·뒤로가기 5건 + 캘린더 셀 날씨 제거 + 스와이프 최적화
+
+- **웹 전용 수정** (`android/`·`.github/`·실제 Firebase 무변경 — APK 재설치 불필요). 에셋 쿼리 `?v=1.1.5`, SW 캐시 `daylog-v1.1.5`.
+- **캘린더 날짜 테두리 잘림 수정**: 오늘·선택 셀의 바깥 `box-shadow` 링을 `.cal-cell.is-today::before`/`.is-selected::before`의 **inset 링**(`inset 0 0 0 2px var(--bg), inset 0 0 0 4px var(--accent)`)으로 변경 → `.cal-pager { overflow:hidden }` 경계에서도 1행·1열·7열·막행 어느 칸에서도 **테두리 잘림 0px**(`getBoundingClientRect` 경계 비교로 검증).
+- **캘린더 상단 년월 터치 → 특정 날짜 이동 팝업**: `#calTitle`을 `<button>`(CSS `::after` ▾ 힌트 · `white-space:nowrap`)으로 바꿔 탭하면 바텀시트 `#calJumpRoot/#calJumpSheet`가 열려 **`<input type="date">`**(#calJumpDate) + **연/월 선택기**(#calJumpYear/#calJumpMonth 동기화) + 기록 힌트, **[오늘로 이동]**, **[이 날짜로 이동]** 제공. 선택 날짜는 그 달로 이동·하이라이트하고 토스트. ESC · 바깥 배경 · 쓸어내려 닫기 · 시스템 뒤로가기로 닫힘.
+- **하단 캘린더 탭 재터치 → 오늘 복귀**: 활성 캘린더 탭을 한 번 더 누르면(`onTabClick` → `calendarTabRetap`) 다른 달/다른 날짜/날짜 시트 상태에서 **오늘 달 + 오늘 날짜**로 부드럽게 복귀 + 토스트 `"오늘(2027년 1월 1일)로 돌아왔어요"`. 이미 오늘이면 조용히 상단 스크롤.
+- **추억 탭 날짜(월·일) 선택**: `.mem-datepicker`에 **`📅 날짜 선택 ▾`** 버튼(`#memPickerBtn`) 추가 → `#memPickRoot/#memPickSheet`에서 **월 1~12 × 일 1~31**(윤년 2월 29일까지 · 월별 비활성) 선택. 기록 있는 달·날에 점/건수 힌트(`memPickCounts`)를 보여주고, 날짜를 누르면 즉시 그 **M월 D일의 연도별 추억뷰**를 열어 상단 **`📅 5월 14일의 추억` + [오늘로 돌아가기]** 행이 그대로 동작.
+- **Android 시스템 뒤로가기(좌측 엣지 제스처) 통합 히스토리 가드**: 앱 시작 시 `history.pushState({ daylogRoot: true })` **센티넬 1개만 상시 유지**(깊이 고정 · 새로고침 시 `replaceState`로 중복 0). `popstate`(`onNavPopstate`) 우선순위: **날짜 이동/추억 날짜 팝업 → 확인창 → AI 삽화 → PDF → 날씨 보정 → 작성/수정(0ms 자동 저장) → 상세 → 휴지통 → 날짜 시트 → 직전 탭(`tabHistory`) → 목록이면 즉시 종료 대신 `"한 번 더 뒤로가기 하면 앱이 닫혀요"` 토스트 + 2초 종료 창**(2초 안 재입력 시 종료 허용, 지나면 센티넬 자동 재푸시). 지문 잠금 화면에서는 닫지 않고 유지.
+- **캘린더 셀 날씨 표기 제거**: 월간 그리드 `.cal-cell`의 날씨 배지(`.cal-wx`/`.has-wx`)를 제거(사진·날짜 숫자·글 점·오늘/선택 테두리만). 작성/수정 모달·일기 상세·목록 카드·추억 탭·날짜 패널 카드의 날씨 표기는 그대로 유지.
+- **캘린더 좌우 스와이프 버벅임 수정**: `bindCalendarSwipe()`를 **터치 전담 경로**(`touchstart`/`touchmove{passive:false}`/`touchend`/`touchcancel` · 마우스 pointer 분리 · `EDGE_ZONE=48` 양보 유지)로 전환, 드래그 중에는 **`requestAnimationFrame`으로 `translate3d(px)`만 프레임당 1회 갱신**. `.cal-track`에 `backface-visibility:hidden`·`will-change:transform`, `.cal-panel`에 `contain: layout paint style`, 드래그 중 무거운 `box-shadow` 제거, 셀 이미지 `decoding="async"`. 전환 완료는 `setTimeout` 대신 **`transitionend`(+안전 타이머)**로 감지해 **이미 그려둔 패널 노드를 이동 재사용**(`moveCalNodes`)하고 먼 쪽 1개 패널만 렌더(`groupEntriesByMonth` 1회 순회 공유) → 무전환 위치 리셋 → `void track.offsetWidth` 리플로우로 깜빡임 0.
 
 ## 2. v1.1.0 핵심 — Firebase 실연동 (하루투두 계정 그대로)
 
@@ -179,6 +192,7 @@ window.onDayLogBiometricResult(ok: boolean, err?: string)
 | `tools/verify-v111.mjs` (v1.1.1 신규) | **144 / 144 PASS** | S1~S7 버전·정적 / T1~T17 테마 시스템 자동·실시간 전환·상태바·마이그레이션·첫 페인트 / F1~F11 글자 크기 게이지 80~130%·저장·넘침 / H1~H10 섹션 헤더 낱글자 0건(100%·130%·22px·PC) / M1~M14 매월 1일 자동 백업(1회 다운로드·중복 0·[PDF 백업도 열기]·빈 일기장 가드) / E1~E25 좌측 엣지 스와이프(인디케이터·우선순위·tabHistory·캘린더 비충돌·잠금 차단) / A1~A22 이탈 즉시 자동 저장(엣지·배경 터치·ESC·pagehide·visibilitychange·popstate·새 글/수정/빈 글·새로고침 보존) — v1.1.3(asset)·v1.1.4(asset)에서 S2·S3 정적 버전 문자열만 갱신 |
 | `tools/verify-v113.mjs` (v1.1.3 asset 신규) | **63 / 63 PASS** | S1~S6 버전·Gemini 스펙·키 저장소·CSS / V1~V7 노출 조건(사진 0장에만 · 빈 글 토스트 · 짧은 글 오픈 · 수정 모달 숨김) / D1~D21 상세 플로우(화풍 3종+분위기 → 생성 중 → 미리보기 photos 0장 → [취소] 무변경 → [다시 만들기] → [이 그림 붙이기] → WebP 2벌·isAiIllustration·rev/스냅샷 → 상세·목록·캘린더·날짜 패널·추억 배지 → 새로고침 유지 → 상세에서 지우기 → 버튼 복귀) / C1~C7 작성 모달 플로우(작성 중 미리보기·붙이기·빼기 복귀·저장·목록 배지) / E1~E7 키 미설정 안내+설정 열기·저장(Enter)·JSON 백업 키 미포함·해제·형식 차단 / F1~F6 미리보기 닫기 4종(ESC·배경·엣지·쓸어내려) 무변경·작성 모달 유지·130% 넘침 0 / G1~G3 401·SAFETY 오류 안내와 다시 시도 / Z1~Z3 오류·넘침 0 — v1.1.4(asset)에서 S1·S2 정적 버전 문자열만 갱신 |
 | `tools/verify-v114.mjs` (v1.1.4 asset 신규) | **72 / 72 PASS** | S1~S8 정적(버전·상수·터치 핸들러·CSS·자동 지문·SW Network-First·SW 등록) / C1~C4 런타임 CSS(.sheet-grip 40×33·바 40×5·#dayGrip·헤더 touch-action:none) / D1~D24 실제 터치(CDP `Input.dispatchTouchEvent`·hasTouch)로 detail·composer·ai·dayPanel 손잡이/헤더/본문(scrollTop 0·>0·위로 스크롤)/textarea/짧은 드래그/touchcancel/플릭 → 닫힘·0ms 자동 저장·원위치 / E1~E17 x=36 엣지 스와이프(인디케이터·60px 닫힘·40px 미발동·세로 우세·x=60 미발동·탭 복귀·캘린더 비충돌·날짜 시트·잠금 차단·자동 저장·touchcancel) + 캘린더 중앙 터치 월 이동 / M1~M13 잠금 자동 지문인식(첫 실행 자동 1회·취소 후 재호출 0·버튼 재시도·백그라운드→복귀 1회·복귀 재잠금·lock.busy 중복 금지·브라우저 자동 0) / W1~W5 서비스워커(구 캐시 daylog-v1.1.0 + 낡은 index/app/styles 심은 뒤 온라인 새로고침 → Network-First 최신 로드·캐시 교체 → 오프라인 폴백 18편·썸네일) |
+| `tools/verify-v115.mjs` (v1.1.5 asset 신규) | **90 / 90 PASS** | S1~S14 정적(버전·inset 링 CSS·년월 버튼·날짜 팝업·탭 재터치·추억 날짜 선택·통합 히스토리 가드·셀 날씨 제거·스와이프 touch/rAF/transitionend/패널 재사용) / R1~R6 오늘·7열·막행 테두리 잘림 0px / W1~W9 셀 날씨 0개 + 다른 화면 날씨 유지 / C1~C11 날짜 이동 팝업 / T1~T6 캘린더 탭 재터치 오늘 복귀 / M1~M8 추억 날짜 선택 / H1~H25 시스템 뒤로가기 가드(우선순위·직전 탭·2초 종료 창·깊이 고정·새로고침 유지) / P1~P10 스와이프 최적화(터치 경로·rAF·transitionend·노드 재사용·연속 스와이프·엣지 양보) / PC 점검·넘침 0·pageerror 0 |
 | `tools/test-worker.mjs` | **17 / 17 PASS** | `/health` · 무토큰 401 · PUT/GET Presign(SigV4 **독립 계산 서명 일치**) · 5분 만료 상한 · uid 폴더 이탈 403 · 잘못된 키 400 · 만료/aud/iss/서명 변조 401 · JWK 캐시 · CORS · 환경변수 누락 500 · ALLOWED_UIDS · 404 |
 | `tools/offline-sw.mjs` | PASS | 서비스워커 `daylog-v1.1.4` 캐시(30개) → 네트워크 차단 후 새로고침 → 18편·썸네일 정상 |
 | 오류·넘침 | 0 | pageerror 0 · 콘솔 에러 0(외부 날씨 API·gstatic Firebase SDK는 오프라인 목에서 차단되어 생기는 브라우저 네트워크 로그만 하네스에서 제외) · 가로 넘침 0px(모바일/PC·신규 카드·3,032편 목록 포함) |

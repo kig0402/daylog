@@ -1,17 +1,19 @@
-/* 데이로그(DayLog) v1.1.4 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.1.5 — 오프라인 PWA 서비스워커
+ * v1.1.5: 캘린더 날짜 테두리 잘림 수정 · 년월 터치 날짜 이동 팝업 · 캘린더 탭 재터치 오늘 복귀
+ *         · 추억 날짜(월·일) 선택 · Android 시스템 뒤로가기 통합 히스토리 가드 (웹 전용 · android/ 무변경)
  * v1.1.4: 앱 셸(index.html·app.js·styles.css·r2-client.js·manifest = HTML/JS/CSS/webmanifest·navigate)은
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.1.4";
+const CACHE = "daylog-v1.1.5";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.1.4",
+  "./styles.css?v=1.1.5",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.1.4",
-  "./app.js?v=1.1.4",
+  "./r2-client.js?v=1.1.5",
+  "./app.js?v=1.1.5",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

@@ -17,6 +17,12 @@
        ② 상단 헤더 테마 토글 제거 · 시스템 주간/야간 변경 시 실시간 자동 전환(DayLogNative.setSystemTheme)
        ③ 매월 1일 자동 백업(매달 첫 실행 시 daylog-latest-backup.json 1회 · 같은 달 중복 방지 · 빈 일기장 가드)
        ④ 글자 밀림(섹션 제목 낱글자 줄바꿈) 근본 수정 — section-title 세로 스택 · R2 카드 대형 글자 대응
+   - v1.1.5 (asset — 웹 전용):
+       ① 캘린더 오늘·선택 테두리 inset 링(잘림 0px) · 셀 날씨 배지 제거(다른 화면 날씨는 유지)
+       ② 상단 년월 터치 → 특정 날짜 이동 팝업 · 하단 캘린더 탭 재터치 → 오늘 복귀
+       ③ 추억 탭 날짜(월·일) 선택 팝업(연도 무관 · 기록 힌트)
+       ④ Android 시스템 뒤로가기 통합 히스토리 가드(상시 센티넬 1개 · 오버레이 → 직전 탭 → 2초 종료 안내)
+       ⑤ 캘린더 좌우 스와이프 최적화(touch 경로 · rAF translate3d · transitionend · 패널 노드 재사용)
    ============================================================ */
 (function () {
   "use strict";
@@ -1621,6 +1627,7 @@
   /* ---------- 확인/안내 대화상자 ---------- */
   var confirmState = null;
   function openConfirm(cfg) {
+    navGuardPush();
     confirmState = cfg;
     var box = $("#confirmBox");
     var icn = cfg.icon || (cfg.danger ? "trash" : "info");
@@ -1657,9 +1664,10 @@
     document.documentElement.style.overflow = on ? "hidden" : "";
     document.body.style.overflow = on ? "hidden" : "";
   }
-  function anyOverlayOpen() { return !$("#detailRoot").hidden || !$("#composerRoot").hidden || !$("#aiRoot").hidden || !$("#trashRoot").hidden || !$("#confirmRoot").hidden || !$("#pdfRoot").hidden; }
+  function anyOverlayOpen() { return !$("#detailRoot").hidden || !$("#composerRoot").hidden || !$("#aiRoot").hidden || !$("#trashRoot").hidden || !$("#confirmRoot").hidden || !$("#pdfRoot").hidden || !$("#calJumpRoot").hidden || !$("#memPickRoot").hidden; }
   function closeAllSheets() {
     $("#detailRoot").hidden = true; $("#composerRoot").hidden = true; $("#aiRoot").hidden = true; $("#trashRoot").hidden = true; $("#pdfRoot").hidden = true;
+    $("#calJumpRoot").hidden = true; $("#memPickRoot").hidden = true;
     aiIllus.reqSeq++; aiIllus.open = false; aiIllus.phase = "setup"; aiIllus.previewSrc = ""; aiIllus.attaching = false; aiIllus.ctx = null;
     if (aiIllus.abort) { try { aiIllus.abort.abort(); } catch (eAb) {} aiIllus.abort = null; }
     state.detailId = null;
@@ -1684,15 +1692,76 @@
     for (var i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
     return null;
   }
-  var composerGuard = { pushed: false, releasing: false };
-  function pushComposerGuard() {
-    if (composerGuard.pushed) return;
-    try { history.pushState({ daylogComposer: true }, ""); composerGuard.pushed = true; composerGuard.releasing = false; } catch (e) {}
+  /* ============================================================
+     v1.1.5 — Android 시스템 뒤로가기(좌측 엣지 제스처 포함) 통합 히스토리 가드
+     - 앱 시작 시 history.pushState({ daylogRoot: true }) 센티넬 1개만 상시 유지(깊이 최소화 — 항상 1개)
+     - 뒤로가기(popstate) 우선순위:
+       날짜 이동/추억 날짜 팝업 → 확인창 → AI 삽화 → PDF → 날씨 보정 → 작성/수정(0ms 자동 저장)
+       → 상세 → 휴지통 → 날짜 시트 → 직전 탭(tabHistory) → 목록이면 "한 번 더 뒤로가기" 안내(2초 내 재입력 시 종료 허용)
+     - 시트/탭을 직접 닫거나 옮길 때는 가드를 다시 푸시하지 않고(이미 활성) 그대로 둔다.
+     ============================================================ */
+  var EXIT_BACK_WINDOW_MS = 2000;
+  var navGuard = { active: false, exitArmedUntil: 0, armTimer: null };
+  function navGuardPush() {
+    if (navGuard.armTimer) { clearTimeout(navGuard.armTimer); navGuard.armTimer = null; }
+    navGuard.exitArmedUntil = 0;
+    if (navGuard.active) return;
+    try { history.pushState({ daylogRoot: true, daylogAt: Date.now() }, ""); navGuard.active = true; } catch (e) {}
   }
-  function releaseComposerGuard() {
-    if (!composerGuard.pushed) return;
-    composerGuard.pushed = false; composerGuard.releasing = true;
-    try { history.back(); } catch (e) { composerGuard.releasing = false; }
+  function navGuardWake() {
+    if (!navGuard.active && navGuard.exitArmedUntil) { navGuard.exitArmedUntil = 0; navGuardPush(); }
+  }
+  function pushComposerGuard() { navGuardPush(); }
+  function releaseComposerGuard() { /* v1.1.5 — 상시 센티넬 가드를 그대로 유지(history.back 호출 없음) */ }
+  function initNavGuard() {
+    var st = null; try { st = history.state; } catch (e) {}
+    if (st && st.daylogRoot) {
+      try { history.replaceState({ daylogRoot: true, daylogAt: Date.now() }, ""); } catch (e2) {}
+      navGuard.active = true;
+    } else {
+      navGuardPush();
+    }
+    window.addEventListener("popstate", onNavPopstate);
+    document.addEventListener("pointerdown", navGuardWake, true);
+    document.addEventListener("keydown", navGuardWake, true);
+  }
+  function closeTopOverlay() {
+    if (!$("#calJumpRoot").hidden) { closeCalJump(); return true; }
+    if (!$("#memPickRoot").hidden) { closeMemPick(); return true; }
+    if (!$("#confirmRoot").hidden) { closeConfirm(false); return true; }
+    if (!$("#aiRoot").hidden) { closeAiIllustration("popstate"); return true; }
+    if (!$("#pdfRoot").hidden) { closePdfPreview(); return true; }
+    if (!$("#composerRoot").hidden) {
+      var ed = state.editor;
+      if (ed && ed.wxOpen) { ed.wxOpen = false; refreshWeatherBadge(); return true; } // 날씨 보정 패널 → 작성/수정 모달 순서
+      flushComposerOnExit("popstate");
+      return true;
+    }
+    if (!$("#detailRoot").hidden) { closeDetail(); return true; }
+    if (!$("#trashRoot").hidden) { closeTrash(); return true; }
+    if (state.dayPanelOpen) { closeDayPanel(); return true; }
+    return false;
+  }
+  function onNavPopstate() {
+    navGuard.active = false;
+    if (navGuard.armTimer) { clearTimeout(navGuard.armTimer); navGuard.armTimer = null; }
+    var now = Date.now();
+    if (navGuard.exitArmedUntil && now <= navGuard.exitArmedUntil) {
+      /* 2초 안의 두 번째 뒤로가기 → 가드 재푸시 없이 종료 허용 */
+      navGuard.exitArmedUntil = 0;
+      return;
+    }
+    navGuard.exitArmedUntil = 0;
+    if (lock.visible) { navGuardPush(); return; }            // 지문 잠금 화면에서는 닫지 않고 유지
+    if (closeTopOverlay()) { navGuardPush(); return; }
+    if (tabBack()) { navGuardPush(); return; }               // 직전 탭으로 복귀(가드 재푸시는 setView에서도 수행)
+    /* 이미 목록 탭 + 열린 시트 없음 → 즉시 종료하지 않고 한 번 더 뒤로가기 안내 */
+    toast("한 번 더 뒤로가기 하면 앱이 닫혀요", { icon: "info", duration: 1800 });
+    navGuard.exitArmedUntil = Date.now() + EXIT_BACK_WINDOW_MS;
+    navGuard.armTimer = setTimeout(function () {
+      navGuard.armTimer = null;
+      if (navGuard.exitArmedUntil && Date.now() >= navGuard.exitArmedUntil) { navGuard.exitArmedUntil = 0; navGuardPush(); }
+    }, EXIT_BACK_WINDOW_MS + 40);
   }
   function edgeIndEl() { return $("#edgeBackInd"); }
   function edgeIndReset() {
@@ -1710,28 +1779,18 @@
     el.style.opacity = ready ? "1" : (0.35 + 0.5 * prog).toFixed(2);
   }
   function tabBack() {
+    var from = state.view;
     var target = "list";
     while (tabHistory.length) {
       var t = tabHistory.pop();
       if (t && t !== state.view && ["list", "calendar", "memories", "backup"].indexOf(t) >= 0) { target = t; break; }
     }
     if (target !== state.view) setView(target, { fromHistory: true });
-    return true;
+    return target !== from;
   }
   function edgeBackAction() {
     if (lock.visible) return false;                              // 지문 잠금 화면에서는 발동하지 않음
-    if (!$("#confirmRoot").hidden) { closeConfirm(false); return true; }
-    if (!$("#pdfRoot").hidden) { closePdfPreview(); return true; }
-    if (!$("#aiRoot").hidden) { closeAiIllustration("edge-swipe"); return true; }
-    if (!$("#composerRoot").hidden) {
-      var ed = state.editor;
-      if (ed && ed.wxOpen) { ed.wxOpen = false; refreshWeatherBadge(); return true; } // 날씨 보정 패널 → 작성/수정 모달 순서
-      flushComposerOnExit("edge-swipe");
-      return true;
-    }
-    if (!$("#detailRoot").hidden) { closeDetail(); return true; }
-    if (!$("#trashRoot").hidden) { closeTrash(); return true; }
-    if (state.dayPanelOpen) { closeDayPanel(); return true; }
+    if (closeTopOverlay()) return true;
     return tabBack();
   }
   var EDGE_INPUT_SEL = "input, textarea, select, [contenteditable='true']";
@@ -1842,14 +1901,7 @@
       edgeBack.suppressClick = false;
       if (edgeBack.suppressTimer) { clearTimeout(edgeBack.suppressTimer); edgeBack.suppressTimer = null; }
     }, true);
-    /* Android 하드웨어/제스처 뒤로가기 → 작성/수정 모달이면 즉시 자동 저장 후 닫기 */
-    window.addEventListener("popstate", function () {
-      if (composerGuard.releasing) { composerGuard.releasing = false; composerGuard.pushed = false; return; }
-      if (!composerGuard.pushed) return;
-      composerGuard.pushed = false;
-      if (!$("#aiRoot").hidden) { closeAiIllustration("popstate"); if (!$("#composerRoot").hidden) pushComposerGuard(); return; }
-      if (!$("#composerRoot").hidden) flushComposerOnExit("popstate");
-    });
+    /* Android 하드웨어/제스처 뒤로가기(popstate)는 v1.1.5 통합 히스토리 가드(onNavPopstate · initNavGuard)가 처리한다 */
     /* 앱 전환·탭 숨김·페이지 이탈 시에도 작성 글을 즉시 자동 저장 */
     document.addEventListener("visibilitychange", function () {
       if (document.hidden && state.editor) flushComposerOnExit("visibilitychange");
@@ -1891,6 +1943,13 @@
     }
     if (compRoot && !compRoot.hidden && el.closest("#composerSheet")) {
       return { key: "composer", sheet: $("#composerSheet"), scroller: $("#composerSheet .comp-scroll"), backdrop: compRoot.querySelector(".modal-backdrop"), close: function () { flushComposerOnExit("swipe-down"); }, head: ".comp-head" };
+    }
+    var calJumpRoot = $("#calJumpRoot"), memPickRoot = $("#memPickRoot");
+    if (calJumpRoot && !calJumpRoot.hidden && el.closest("#calJumpSheet")) {
+      return { key: "calJump", sheet: $("#calJumpSheet"), scroller: $("#calJumpSheet .cj-body"), backdrop: calJumpRoot.querySelector(".modal-backdrop"), close: function () { closeCalJump(); }, head: ".cj-head" };
+    }
+    if (memPickRoot && !memPickRoot.hidden && el.closest("#memPickSheet")) {
+      return { key: "memPick", sheet: $("#memPickSheet"), scroller: $("#memPickSheet .cj-body"), backdrop: memPickRoot.querySelector(".modal-backdrop"), close: function () { closeMemPick(); }, head: ".cj-head" };
     }
     if (state.dayPanelOpen && dayPanel && el.closest("#dayPanel") && getComputedStyle(dayPanel).position === "fixed") {
       return { key: "day", sheet: dayPanel, scroller: dayPanel, backdrop: $("#dayBackdrop"), close: function () { closeDayPanel(); }, head: ".dp-head" };
@@ -2079,6 +2138,7 @@
   function setView(name, opts) {
     if (["list", "calendar", "memories", "backup"].indexOf(name) < 0) return;
     opts = opts || {};
+    navGuardPush(); // v1.1.5 — 탭 이동 시에도 상시 뒤로가기 가드 유지
     var prev = state.view;
     if (!opts.fromHistory && prev !== name) {
       if (tabHistory[tabHistory.length - 1] !== prev) tabHistory.push(prev);
@@ -2256,16 +2316,51 @@
      ============================================================ */
   /* 3패널 스와이프 트랙: harutodo/styles.css .cal-pager·.cal-track·.cal-panel(300% · translate3d(-33.333333%,0,0)) 구조를 그대로 참고 */
   var CAL_ANIM_MS = 240;
-  var calAnim = { busy: false, timer: null };
-  var calSwipe = { active: false, dragging: false, pointerId: null, startX: 0, startY: 0, lastX: 0, lastT: 0, startT: 0, lastMoveT: 0, dx: 0, vx: 0, width: 0, axis: null, suppressClick: false };
+  var calAnim = { busy: false, timer: null, pendingDir: 0, lastFinishReason: "", slides: 0 };
+  var calSwipe = { active: false, dragging: false, source: null, pointerId: null, touchId: null, startX: 0, startY: 0, lastX: 0, lastT: 0, startT: 0, lastMoveT: 0, dx: 0, vx: 0, width: 0, axis: null, suppressClick: false };
+  var calRafId = 0, calPendingTransform = null;
+  /* v1.1.5 — 드래그 중 layout 리플로우 없이 rAF로 translate3d만 프레임당 1회 갱신 */
+  function calScheduleTransform(tf) {
+    calPendingTransform = tf;
+    if (calRafId) return;
+    calRafId = requestAnimationFrame(function () {
+      calRafId = 0;
+      var t = $("#calTrack");
+      if (t && calPendingTransform !== null) t.style.transform = calPendingTransform;
+      calPendingTransform = null;
+    });
+  }
+  function calCancelRaf() {
+    if (calRafId) { try { cancelAnimationFrame(calRafId); } catch (e) {} calRafId = 0; }
+    calPendingTransform = null;
+  }
+  function calFlushTransform() {
+    if (calPendingTransform !== null) {
+      var t = $("#calTrack");
+      if (t) t.style.transform = calPendingTransform;
+      calPendingTransform = null;
+    }
+    if (calRafId) { try { cancelAnimationFrame(calRafId); } catch (e) {} calRafId = 0; }
+  }
   function monthYmAdd(ym, delta) {
     var p = parts(ym + "-01");
     var d = new Date(p.y, p.m - 1 + delta, 1);
     return d.getFullYear() + "-" + pad2(d.getMonth() + 1);
   }
-  function buildMonthGridHtml(ym) {
+  /* v1.1.5 — 한 달치 그리드용 entriesForMonth 필터링을 3패널 렌더링에서 1회 순회로 공유(캐싱) */
+  function groupEntriesByMonth() {
+    var map = {};
+    for (var i = 0; i < state.entries.length; i++) {
+      var e = state.entries[i];
+      var k = String(e.date || "").slice(0, 7);
+      if (k.length !== 7) continue;
+      (map[k] || (map[k] = [])).push(e);
+    }
+    return map;
+  }
+  function buildMonthGridHtml(ym, byMonth) {
     var p = parts(ym + "-01");
-    var monthEntries = entriesForMonth(ym);
+    var monthEntries = byMonth ? (byMonth[ym] || []) : entriesForMonth(ym);
     var byDate = {};
     monthEntries.forEach(function (e) { (byDate[e.date] = byDate[e.date] || []).push(e); });
     var firstDow = new Date(p.y, p.m - 1, 1).getDay();
@@ -2279,14 +2374,13 @@
       list.forEach(function (e) { entryPhotos(e).forEach(function (x) { ph.push(x); }); });
       var refCount = list.reduce(function (a, e) { return a + (e.photoRefs || 0); }, 0);
       var count = ph.length + refCount;
-      var ws = null;
-      for (var wi = 0; wi < list.length && !ws; wi++) { var cand = weatherSnapshot(list[wi].weather); if (cand && (cand.label || cand.temp !== null)) ws = cand; }
-      var wxHtml = ws ? '<span class="cal-wx">' + esc((ws.icon || "🌤️") + (ws.temp !== null ? " " + ws.temp + "°" : "")) + '</span>' : "";
+      /* v1.1.5 — 캘린더 월간 그리드 셀에는 날씨 배지를 표시하지 않는다(사진·날짜 숫자·글 점·오늘/선택 테두리만).
+         날씨 표기는 작성/수정 모달 · 일기 상세 · 목록 카드 · 추억 탭 · 날짜 패널 카드에 그대로 유지된다. */
       var cls = "cal-cell";
       var inner = "";
       if (count > 0) {
         cls += " has-photo";
-        if (ph.length) inner += '<img src="' + esc(ph[0].src) + '" alt="" loading="lazy">' + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-cal">AI 삽화</span>' : "");
+        if (ph.length) inner += '<img src="' + esc(ph[0].src) + '" alt="" loading="lazy" decoding="async">' + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-cal">AI 삽화</span>' : "");
         else inner += '<span style="position:absolute;inset:0;display:grid;place-items:center;color:#fff;background:linear-gradient(150deg,#4CC0FF,#1D9BF0 60%,#2B6FCB)">' + icon("image") + "</span>";
         inner += '<span class="cal-daynum">' + d + "</span>";
         if (count > 1) inner += '<span class="cal-count">' + count + "</span>";
@@ -2297,15 +2391,15 @@
         cls += " no-entry";
         inner += '<span class="cal-daynum">' + d + "</span>";
       }
-      if (wxHtml) { cls += " has-wx"; inner += wxHtml; }
       if (ds === today) cls += " is-today";
       if (ds === state.selectedDate) cls += " is-selected";
-      var label = p.m + "월 " + d + "일 " + WEEK[dowIdx(ds)] + "요일" + (list.length ? ", 일기 " + list.length + "편" : ", 기록 없음") + (ws ? ", " + weatherCompactText(ws) : "");
+      var label = p.m + "월 " + d + "일 " + WEEK[dowIdx(ds)] + "요일" + (list.length ? ", 일기 " + list.length + "편" : ", 기록 없음");
       html += '<button class="' + cls + '" type="button" data-date="' + ds + '" aria-label="' + esc(label) + '">' + inner + "</button>";
     }
     return html;
   }
   function resetCalTrack() {
+    calCancelRaf();
     var track = $("#calTrack"); if (!track) return;
     track.classList.remove("cal-animating", "cal-dragging");
     track.style.transition = "none";
@@ -2313,29 +2407,113 @@
   }
   function cancelCalAnim() {
     if (calAnim.timer) { clearTimeout(calAnim.timer); calAnim.timer = null; }
-    calAnim.busy = false;
+    calAnim.busy = false; calAnim.pendingDir = 0;
+    var track = $("#calTrack");
+    if (track) { try { track.removeEventListener("transitionend", onCalTrackTransitionEnd); } catch (e) {} track.classList.remove("cal-animating"); }
+    calCancelRaf();
+  }
+  /* v1.1.5 — 헤더(년월·요약)만 갱신 */
+  function updateCalHeader(ym, monthEntries) {
+    var p = parts(ym + "-01");
+    var me = monthEntries || entriesForMonth(ym);
+    var photoTotal = me.reduce(function (a, e) { return a + entryPhotoCount(e); }, 0);
+    var titleEl = $("#calTitle"); if (titleEl) titleEl.textContent = fmtMonth(p.y, p.m);
+    var subEl = $("#calSub"); if (subEl) subEl.textContent = me.length ? "이 달 일기 " + me.length + "편 · 사진 " + photoTotal + "장" : "이 달에는 아직 기록이 없어요";
+  }
+  /* v1.1.5 — 패널 재사용 뒤 선택 하이라이트만 동기화 */
+  function syncCalendarSelection() {
+    var pager = $("#calPager"); if (!pager) return;
+    var olds = pager.querySelectorAll(".cal-cell.is-selected");
+    for (var i = 0; i < olds.length; i++) olds[i].classList.remove("is-selected");
+    if (!state.selectedDate) return;
+    var cell = pager.querySelector('.cal-panel-cur .cal-cell[data-date="' + state.selectedDate + '"]');
+    if (cell) cell.classList.add("is-selected");
   }
   function renderCalendar() {
     cancelCalAnim();
     var ym = state.calMonth || today.slice(0, 7);
-    var p = parts(ym + "-01");
-    var monthEntries = entriesForMonth(ym);
-    var photoTotal = monthEntries.reduce(function (a, e) { return a + entryPhotoCount(e); }, 0);
-    $("#calTitle").textContent = fmtMonth(p.y, p.m);
-    $("#calSub").textContent = monthEntries.length ? "이 달 일기 " + monthEntries.length + "편 · 사진 " + photoTotal + "장" : "이 달에는 아직 기록이 없어요";
-    $("#calWeekdays").innerHTML = WEEK.map(function (w) { return "<span>" + w + "</span>"; }).join("");
+    var byMonth = groupEntriesByMonth();
+    var monthEntries = byMonth[ym] || [];
+    updateCalHeader(ym, monthEntries);
+    var wd = $("#calWeekdays");
+    if (wd && !wd.children.length) wd.innerHTML = WEEK.map(function (w) { return "<span>" + w + "</span>"; }).join("");
     var prevEl = $("#calGridPrev"), curEl = $("#calGrid"), nextEl = $("#calGridNext");
     if (prevEl && nextEl) {
-      prevEl.innerHTML = buildMonthGridHtml(monthYmAdd(ym, -1));
-      curEl.innerHTML = buildMonthGridHtml(ym);
-      nextEl.innerHTML = buildMonthGridHtml(monthYmAdd(ym, 1));
+      prevEl.innerHTML = buildMonthGridHtml(monthYmAdd(ym, -1), byMonth);
+      curEl.innerHTML = buildMonthGridHtml(ym, byMonth);
+      nextEl.innerHTML = buildMonthGridHtml(monthYmAdd(ym, 1), byMonth);
     } else {
-      curEl.innerHTML = buildMonthGridHtml(ym);
+      curEl.innerHTML = buildMonthGridHtml(ym, byMonth);
     }
     resetCalTrack();
     renderDayPanel();
   }
-  /* 240ms ease 전환 후 조용히 재정렬 (dir: +1 다음 달 · -1 이전 달 · 0 제자리) */
+  /* v1.1.5 — 드래그 중이던 DOM 노드를 패널 사이로 이동(재파싱·이미지 재디코딩 없이 재사용) */
+  function moveCalNodes(dst, nodes) {
+    while (dst.firstChild) dst.removeChild(dst.firstChild);
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < nodes.length; i++) frag.appendChild(nodes[i]);
+    dst.appendChild(frag);
+  }
+  /* v1.1.5 — 슬라이드 전환이 정확히 끝난 순간: DOM 재사용 회전 → 무전환 위치 리셋 → 리플로우 확정 (깜빡임 0) */
+  function applyCalMonthAfterSlide(newYm, dir) {
+    var byMonth = groupEntriesByMonth();
+    state.calMonth = newYm;
+    var monthEntries = byMonth[newYm] || [];
+    var inMonth = state.selectedDate && state.selectedDate.slice(0, 7) === newYm;
+    if (!inMonth) {
+      if (newYm === today.slice(0, 7)) state.selectedDate = today;
+      else if (monthEntries.length) state.selectedDate = sortDesc(monthEntries)[0].date;
+      else state.selectedDate = newYm + "-01";
+    }
+    state.dayPanelOpen = false;
+    var panel = $("#dayPanel"); if (panel) { panel.classList.remove("open"); panel.setAttribute("aria-hidden", "true"); }
+    var bd = $("#dayBackdrop"); if (bd) bd.hidden = true;
+    var gPrev = $("#calGridPrev"), gCur = $("#calGrid"), gNext = $("#calGridNext");
+    var track = $("#calTrack");
+    if (gPrev && gCur && gNext) {
+      var prevNodes = Array.prototype.slice.call(gPrev.childNodes);
+      var curNodes = Array.prototype.slice.call(gCur.childNodes);
+      var nextNodes = Array.prototype.slice.call(gNext.childNodes);
+      if (dir > 0) {
+        moveCalNodes(gPrev, curNodes);                               // 새 이전 달 = 보던 달
+        moveCalNodes(gCur, nextNodes);                              // 새 현재 달 = 이미 그려둔 다음 달(재사용)
+        gNext.innerHTML = buildMonthGridHtml(monthYmAdd(newYm, 1), byMonth); // 새로 보일 먼 쪽 1개 패널만 렌더
+      } else {
+        moveCalNodes(gCur, prevNodes);                              // 새 현재 달 = 이미 그려둔 이전 달(재사용)
+        moveCalNodes(gNext, curNodes);                              // 새 다음 달 = 보던 달
+        gPrev.innerHTML = buildMonthGridHtml(monthYmAdd(newYm, -1), byMonth); // 새로 보일 먼 쪽 1개 패널만 렌더
+      }
+    } else {
+      renderCalendar();
+      return;
+    }
+    if (track) track.classList.remove("cal-animating", "cal-dragging");
+    resetCalTrack();
+    if (track) { try { void track.offsetWidth; } catch (e) {} } // 전환 종료 후 리셋을 레이아웃에 확정 → 다음 드래그가 끊김 없이 시작
+    syncCalendarSelection();
+    updateCalHeader(newYm, monthEntries);
+    renderDayPanel();
+  }
+  function finishCalSlide(reason) {
+    if (!calAnim.busy) return;
+    var dir = calAnim.pendingDir;
+    calAnim.pendingDir = 0;
+    calAnim.lastFinishReason = reason || "timer";
+    if (calAnim.timer) { clearTimeout(calAnim.timer); calAnim.timer = null; }
+    var track = $("#calTrack");
+    if (track) { try { track.removeEventListener("transitionend", onCalTrackTransitionEnd); } catch (e) {} }
+    calAnim.busy = false;
+    if (!dir) { resetCalTrack(); return; }
+    var base = state.calMonth || today.slice(0, 7);
+    calAnim.slides++;
+    applyCalMonthAfterSlide(monthYmAdd(base, dir), dir);
+  }
+  function onCalTrackTransitionEnd(ev) {
+    if (ev.target !== $("#calTrack") || ev.propertyName !== "transform") return;
+    finishCalSlide("transitionend");
+  }
+  /* 240ms ease 전환 → transitionend(+안전 타이머)에서 패널 재사용 재정렬 (dir: +1 다음 달 · -1 이전 달 · 0 제자리) */
   function animateCalMonth(dir) {
     var track = $("#calTrack");
     if (!track) {
@@ -2343,87 +2521,79 @@
       return;
     }
     if (calAnim.busy) return;
+    calCancelRaf();
     if (!dir) {
       if (calSwipe.dragging) return;
       track.classList.remove("cal-dragging");
       track.style.transition = "transform " + CAL_ANIM_MS + "ms cubic-bezier(.22,.8,.24,1)";
       track.style.transform = "translate3d(-33.333333%,0,0)";
-      calAnim.busy = true;
-      calAnim.timer = setTimeout(function () {
-        calAnim.timer = null; calAnim.busy = false;
-        resetCalTrack();
-      }, CAL_ANIM_MS + 10);
+      calAnim.busy = true; calAnim.pendingDir = 0;
+      track.addEventListener("transitionend", onCalTrackTransitionEnd);
+      calAnim.timer = setTimeout(function () { finishCalSlide("timer"); }, CAL_ANIM_MS + 120);
       return;
     }
     var pager = $("#calPager");
     var w = (pager && pager.clientWidth) || 360;
-    cancelCalAnim();
-    calAnim.busy = true;
+    calAnim.busy = true; calAnim.pendingDir = dir;
     track.classList.add("cal-animating");
     track.style.transition = "transform " + CAL_ANIM_MS + "ms cubic-bezier(.22,.8,.24,1)";
     var target = dir > 0 ? -2 * w : 0;
     track.style.transform = "translate3d(" + target + "px,0,0)";
-    calAnim.timer = setTimeout(function () {
-      calAnim.timer = null; calAnim.busy = false;
-      track.classList.remove("cal-animating");
-      var base = state.calMonth || today.slice(0, 7);
-      setCalMonth(monthYmAdd(base, dir));
-    }, CAL_ANIM_MS + 10);
+    track.addEventListener("transitionend", onCalTrackTransitionEnd);
+    calAnim.timer = setTimeout(function () { finishCalSlide("timer"); }, CAL_ANIM_MS + 120); // transitionend 미발생 환경 안전장치
   }
   function bindCalendarSwipe() {
     var pager = $("#calPager"); if (!pager) return;
     var nowMs = function () { return (window.performance && performance.now) ? performance.now() : Date.now(); };
-    pager.addEventListener("pointerdown", function (ev) {
+    function beginSwipe(source, id, x, y) {
       if (calAnim.busy || calSwipe.dragging || calSwipe.active) return;
-      if (ev.pointerType === "mouse" && ev.button !== 0) return;
-      if (ev.clientX <= EDGE_ZONE) return; // v1.1.1 — 좌측 엣지 뒤로가기 스와이프에 양보(EDGE_ZONE 상수와 자동 연동 · v1.1.4 48px · 충돌 0)
+      if (x <= EDGE_ZONE) return; // v1.1.1 — 좌측 엣지 뒤로가기 스와이프에 양보(EDGE_ZONE=48 · v1.1.4 48px · 충돌 0)
       var track = $("#calTrack"); if (!track) return;
+      calCancelRaf();
       calSwipe.active = true; calSwipe.dragging = false; calSwipe.axis = null;
-      calSwipe.pointerId = ev.pointerId;
-      calSwipe.startX = ev.clientX; calSwipe.startY = ev.clientY; calSwipe.lastX = ev.clientX;
+      calSwipe.source = source;
+      calSwipe.pointerId = source === "pointer" ? id : null;
+      calSwipe.touchId = source === "touch" ? id : null;
+      calSwipe.startX = x; calSwipe.startY = y; calSwipe.lastX = x;
       calSwipe.startT = calSwipe.lastT = calSwipe.lastMoveT = nowMs();
       calSwipe.dx = 0; calSwipe.vx = 0;
       calSwipe.width = pager.clientWidth || 360;
-    });
-    pager.addEventListener("pointermove", function (ev) {
-      if (!calSwipe.active || ev.pointerId !== calSwipe.pointerId) return;
-      var dx = ev.clientX - calSwipe.startX, dy = ev.clientY - calSwipe.startY;
+    }
+    function moveSwipe(x, y, ev) {
+      if (!calSwipe.active) return;
+      var dx = x - calSwipe.startX, dy = y - calSwipe.startY;
       if (!calSwipe.dragging) {
         if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
         if (calSwipe.axis === null) {
           if (Math.abs(dx) > Math.abs(dy) + 1) calSwipe.axis = "x";
-          else if (Math.abs(dy) > Math.abs(dx)) { calSwipe.axis = "y"; calSwipe.active = false; return; }
+          else if (Math.abs(dy) > Math.abs(dx)) { calSwipe.axis = "y"; calSwipe.active = false; calSwipe.source = null; return; }
           else return;
         }
         if (calSwipe.axis !== "x") return;
         calSwipe.dragging = true;
         var t0 = $("#calTrack");
         if (t0) { t0.classList.add("cal-dragging"); t0.classList.remove("cal-animating"); t0.style.transition = "none"; }
-        try { pager.setPointerCapture(ev.pointerId); } catch (e) {}
       }
       if (!calSwipe.dragging) return;
-      if (ev.cancelable) ev.preventDefault();
+      if (ev && ev.cancelable) { try { ev.preventDefault(); } catch (e) {} }
       var now = nowMs();
       var dt = now - calSwipe.lastT;
-      if (dt > 0) { calSwipe.vx = (ev.clientX - calSwipe.lastX) / dt; calSwipe.lastX = ev.clientX; calSwipe.lastT = now; calSwipe.lastMoveT = now; }
+      if (dt > 0) { calSwipe.vx = (x - calSwipe.lastX) / dt; calSwipe.lastX = x; calSwipe.lastT = now; calSwipe.lastMoveT = now; }
       var clamped = dx;
       var lim = calSwipe.width * 0.98;
       if (clamped > lim) clamped = lim + (clamped - lim) * 0.22;
       if (clamped < -lim) clamped = -lim + (clamped + lim) * 0.22;
       calSwipe.dx = clamped;
-      var track = $("#calTrack");
-      if (track) track.style.transform = "translate3d(" + (-calSwipe.width + clamped).toFixed(2) + "px,0,0)";
-    }, { passive: false });
-    var endDrag = function (ev, cancelled) {
+      calScheduleTransform("translate3d(" + (-calSwipe.width + clamped).toFixed(2) + "px,0,0)");
+    }
+    function endSwipe(cancelled) {
       if (!calSwipe.active) return;
-      if (ev && ev.pointerId !== undefined && calSwipe.pointerId !== undefined && ev.pointerId !== calSwipe.pointerId) return;
       var wasDragging = calSwipe.dragging;
-      var pid = calSwipe.pointerId;
       calSwipe.active = false; calSwipe.dragging = false; calSwipe.axis = null;
-      try { if (pager.hasPointerCapture && pager.hasPointerCapture(pid)) pager.releasePointerCapture(pid); } catch (e) {}
-      if (ev && ev.type === "pointercancel") cancelled = true;
-      if (!wasDragging) return;
-      var track = $("#calTrack"); if (track) track.classList.remove("cal-dragging");
+      calSwipe.source = null; calSwipe.pointerId = null; calSwipe.touchId = null;
+      if (!wasDragging) { calCancelRaf(); return; }
+      var track = $("#calTrack");
+      if (track) track.classList.remove("cal-dragging");
       calSwipe.suppressClick = true;
       setTimeout(function () { calSwipe.suppressClick = false; }, 80);
       var nowUp = nowMs();
@@ -2436,12 +2606,54 @@
         if (dx <= -threshold || (flick && dx < 0)) dir = 1;
         else if (dx >= threshold || (flick && dx > 0)) dir = -1;
       }
+      calFlushTransform();
+      if (track) { try { void track.offsetWidth; } catch (e) {} } // 전환 시작점을 현재 드래그 위치로 정확히 확정
       animateCalMonth(dir);
+    }
+    /* v1.1.5 — 터치 전담 경로: touchstart / touchmove{passive:false} / touchend / touchcancel (실기기 터치 최적화) */
+    pager.addEventListener("touchstart", function (ev) {
+      if (ev.touches.length !== 1) return;
+      var t = (ev.changedTouches && ev.changedTouches[0]) || (ev.touches && ev.touches[0]);
+      if (!t) return;
+      beginSwipe("touch", t.identifier, t.clientX, t.clientY);
+    }, { passive: true });
+    window.addEventListener("touchmove", function (ev) {
+      if (!calSwipe.active || calSwipe.source !== "touch") return;
+      var t = touchById(ev.touches, calSwipe.touchId) || touchById(ev.changedTouches, calSwipe.touchId);
+      if (!t) return;
+      moveSwipe(t.clientX, t.clientY, ev);
+    }, { passive: false });
+    var finishTouchSwipe = function (ev, cancelled) {
+      if (!calSwipe.active || calSwipe.source !== "touch") return;
+      var t = touchById(ev.changedTouches, calSwipe.touchId);
+      if (t && calSwipe.dragging) {
+        var dx = t.clientX - calSwipe.startX;
+        if (dx < 0 && dx < calSwipe.dx) calSwipe.dx = dx;
+        if (dx > 0 && dx > calSwipe.dx) calSwipe.dx = dx;
+      }
+      endSwipe(cancelled);
     };
-    pager.addEventListener("pointerup", function (ev) { if (calSwipe.active) endDrag(ev, false); });
-    pager.addEventListener("pointercancel", function (ev) { if (calSwipe.active) endDrag(ev, true); });
-    window.addEventListener("pointerup", function (ev) { if (calSwipe.active) endDrag(ev, false); });
-    window.addEventListener("pointercancel", function (ev) { if (calSwipe.active) endDrag(ev, true); });
+    window.addEventListener("touchend", function (ev) { finishTouchSwipe(ev, false); }, { passive: true });
+    window.addEventListener("touchcancel", function (ev) { finishTouchSwipe(ev, true); }, { passive: true });
+    /* 데스크톱 마우스 호환(pointer) — 터치 포인터는 touch 경로에서 전담해 중복 발동 0 */
+    pager.addEventListener("pointerdown", function (ev) {
+      if (ev.pointerType === "touch") return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      if (calSwipe.active) return;
+      beginSwipe("pointer", ev.pointerId, ev.clientX, ev.clientY);
+    });
+    window.addEventListener("pointermove", function (ev) {
+      if (!calSwipe.active || calSwipe.source !== "pointer" || ev.pointerId !== calSwipe.pointerId) return;
+      moveSwipe(ev.clientX, ev.clientY, ev);
+    }, { passive: false });
+    window.addEventListener("pointerup", function (ev) {
+      if (!calSwipe.active || calSwipe.source !== "pointer" || ev.pointerId !== calSwipe.pointerId) return;
+      endSwipe(false);
+    });
+    window.addEventListener("pointercancel", function (ev) {
+      if (!calSwipe.active || calSwipe.source !== "pointer" || ev.pointerId !== calSwipe.pointerId) return;
+      endSwipe(true);
+    });
     pager.addEventListener("click", function (ev) {
       if (calSwipe.suppressClick) { ev.preventDefault(); ev.stopPropagation(); return; }
       var cell = ev.target.closest(".cal-cell[data-date]"); if (!cell) return;
@@ -2449,8 +2661,10 @@
       if (panel && !panel.classList.contains("cal-panel-cur")) return;
       openDayPanel(cell.getAttribute("data-date"));
     }, true);
+    window.addEventListener("blur", function () { if (calSwipe.active) endSwipe(true); });
   }
   function openDayPanel(ds) {
+    navGuardPush();
     state.selectedDate = ds;
     state.dayPanelOpen = true;
     renderCalendar();
@@ -2506,6 +2720,137 @@
         '<button class="btn btn-primary btn-sm" type="button" data-new-date="' + ds + '">' + icon("plus") + " 이 날 일기 쓰기</button></div>";
     }
     $("#dayPanelInner").innerHTML = html;
+  }
+
+  /* ============================================================
+     v1.1.5 — ① 캘린더 년월 터치 → 특정 날짜 이동 팝업 · ② 하단 캘린더 탭 재터치 → 오늘 복귀
+     ============================================================ */
+  var calJumpSel = null;
+  function calJumpDateLabel(ds) {
+    var p = parts(ds);
+    return p.y + "년 " + p.m + "월 " + p.d + "일 " + WEEK[dowIdx(ds)] + "요일";
+  }
+  function calJumpYearOptions(curY) {
+    var minY = curY, maxY = curY;
+    state.entries.forEach(function (e) {
+      var y = Number(String(e.date || "").slice(0, 4));
+      if (y && y > 1900) { if (y < minY) minY = y; if (y > maxY) maxY = y; }
+    });
+    minY = Math.min(minY, parts(today).y - 5);
+    maxY = Math.max(maxY, parts(today).y + 5);
+    var out = "";
+    for (var y = maxY; y >= minY; y--) out += '<option value="' + y + '"' + (y === curY ? " selected" : "") + ">" + y + "년</option>";
+    return out;
+  }
+  function calJumpMonthOptions(curM) {
+    var out = "";
+    for (var m = 1; m <= 12; m++) out += '<option value="' + m + '"' + (m === curM ? " selected" : "") + ">" + m + "월</option>";
+    return out;
+  }
+  function updateCalJumpHint() {
+    var inp = $("#calJumpDate"), hint = $("#calJumpHint"); if (!hint) return;
+    var ds = inp ? String(inp.value || "") : "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) { hint.className = "cj-hint empty"; hint.textContent = "날짜를 골라주세요 (예: 2026-05-14)"; return; }
+    var n = entriesForDate(ds).length;
+    var label = calJumpDateLabel(ds);
+    if (n) { hint.className = "cj-hint"; hint.textContent = label + " · 일기 " + n + "편이 있어요"; }
+    else { hint.className = "cj-hint empty"; hint.textContent = label + " · 기록은 없지만 그 달로 이동해요"; }
+  }
+  function renderCalJump() {
+    var sheet = $("#calJumpSheet"); if (!sheet) return;
+    var ds = calJumpSel || state.selectedDate || today;
+    var p = parts(ds);
+    sheet.innerHTML =
+      '<div class="sheet-grip" aria-hidden="true"><span></span></div>' +
+      '<div class="cj-head"><b class="cj-title">' + icon("calendar") + '날짜로 이동</b><button class="dt-btn solid" type="button" id="calJumpCloseBtn" aria-label="닫기" style="width:34px;height:34px">' + icon("x") + "</button></div>" +
+      '<div class="cj-body">' +
+      '<p class="cj-sub">보고 싶은 <b>날짜</b>를 골라요. 그 달로 이동하고 그 날짜를 선택해요.</p>' +
+      '<label class="cj-lab" for="calJumpDate">특정 날짜</label>' +
+      '<input type="date" id="calJumpDate" class="cj-date" value="' + ds + '" aria-label="이동할 날짜">' +
+      '<div class="cj-quick"><label>연도<select id="calJumpYear" aria-label="연도">' + calJumpYearOptions(p.y) + '</select></label>' +
+      '<label>월<select id="calJumpMonth" aria-label="월">' + calJumpMonthOptions(p.m) + "</select></label></div>" +
+      '<div class="cj-hint" id="calJumpHint"></div>' +
+      '<div class="cj-actions"><button class="btn btn-soft" type="button" id="calJumpTodayBtn">' + icon("rotate") + '오늘로 이동</button>' +
+      '<button class="btn btn-primary" type="button" id="calJumpGoBtn">' + icon("calendar") + "이 날짜로 이동</button></div>" +
+      "</div>";
+    updateCalJumpHint();
+  }
+  function syncCalJumpFromDate() {
+    var inp = $("#calJumpDate"), ySel = $("#calJumpYear"), mSel = $("#calJumpMonth");
+    if (!inp) return;
+    var ds = String(inp.value || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) { updateCalJumpHint(); return; }
+    var p = parts(ds);
+    if (ySel) {
+      var hasY = false;
+      for (var i = 0; i < ySel.options.length; i++) if (Number(ySel.options[i].value) === p.y) hasY = true;
+      if (!hasY) { var op = document.createElement("option"); op.value = String(p.y); op.textContent = p.y + "년"; ySel.appendChild(op); }
+      ySel.value = String(p.y);
+    }
+    if (mSel) mSel.value = String(p.m);
+    updateCalJumpHint();
+  }
+  function syncCalJumpFromSelects() {
+    var inp = $("#calJumpDate"), ySel = $("#calJumpYear"), mSel = $("#calJumpMonth");
+    if (!inp || !ySel || !mSel) return;
+    var cur = /^\d{4}-\d{2}-\d{2}$/.test(String(inp.value || "")) ? String(inp.value) : today;
+    var cp = parts(cur);
+    var y = Number(ySel.value) || cp.y, m = Number(mSel.value) || cp.m;
+    var d = Math.min(cp.d, daysInMonth(y, m));
+    inp.value = y + "-" + pad2(m) + "-" + pad2(d);
+    updateCalJumpHint();
+  }
+  function openCalJump() {
+    navGuardPush();
+    var base = state.selectedDate || (state.calMonth ? state.calMonth + "-01" : today);
+    calJumpSel = /^\d{4}-\d{2}-\d{2}$/.test(String(base)) ? base : today;
+    renderCalJump();
+    var root = $("#calJumpRoot"); if (!root) return;
+    root.hidden = false;
+    lockBodyScroll(true);
+    var body = root.querySelector(".cj-body"); if (body) body.scrollTop = 0;
+  }
+  function closeCalJump() {
+    var root = $("#calJumpRoot"); if (!root || root.hidden) return;
+    root.hidden = true; calJumpSel = null;
+    if (!anyOverlayOpen()) lockBodyScroll(false);
+  }
+  function jumpCalendarToDate(ds, opts) {
+    opts = opts || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(ds || ""))) return false;
+    var p = parts(ds);
+    if (p.m < 1 || p.m > 12 || p.d < 1 || p.d > daysInMonth(p.y, p.m)) return false;
+    closeCalJump();
+    cancelCalAnim();
+    state.calMonth = ds.slice(0, 7);
+    state.selectedDate = ds;
+    state.dayPanelOpen = false;
+    var panel = $("#dayPanel"); if (panel) { panel.classList.remove("open"); panel.setAttribute("aria-hidden", "true"); }
+    var bd = $("#dayBackdrop"); if (bd) bd.hidden = true;
+    if (state.view !== "calendar") setView("calendar"); else renderCalendar();
+    try { window.scrollTo(0, 0); } catch (e) {}
+    toast(opts.today ? "오늘(" + p.y + "년 " + p.m + "월 " + p.d + "일)로 이동했어요" : p.y + "년 " + p.m + "월 " + p.d + "일로 이동했어요", { icon: "calendar", type: "ok", duration: 2400 });
+    return true;
+  }
+  /* 하단 캘린더 탭 재터치 → 오늘 달·오늘 날짜로 복귀(이미 오늘이면 조용히 맨 위로 스크롤) */
+  function calendarTabRetap() {
+    cancelCalAnim();
+    var ym = state.calMonth || today.slice(0, 7);
+    var sel = state.selectedDate || today;
+    var alreadyToday = ym === today.slice(0, 7) && sel === today && !state.dayPanelOpen;
+    if (alreadyToday) { try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) { window.scrollTo(0, 0); } return false; }
+    closeDayPanel();
+    state.calMonth = today.slice(0, 7);
+    state.selectedDate = today;
+    renderCalendar();
+    try { window.scrollTo(0, 0); } catch (e) {}
+    var tp = parts(today);
+    toast("오늘(" + tp.y + "년 " + tp.m + "월 " + tp.d + "일)로 돌아왔어요", { icon: "calendar", type: "ok", duration: 2400 });
+    return true;
+  }
+  function onTabClick(name) {
+    if (name === state.view && name === "calendar") { calendarTabRetap(); return; }
+    setView(name);
   }
 
   /* ============================================================
@@ -2617,6 +2962,87 @@
       '<section aria-label="사진으로 훑기"><div class="mem-section-head"><h3>사진으로 훑기</h3><span class="msh-sub">' + reel.length + '장</span><span class="msh-line"></span></div>' + reelHtml + "</section>" +
       "</div>";
     bindMemoryScroll();
+  }
+  /* ============================================================
+     v1.1.5 — 추억 탭 날짜(월·일) 선택 팝업 (연도 무관 · 기록 있는 날 힌트)
+     ============================================================ */
+  var memPick = { m: 1, d: 1 };
+  function memPickCounts() {
+    var ty = parts(today).y, days = {}, months = {};
+    state.entries.forEach(function (e) {
+      var p = parts(e.date || "");
+      if (!p.m || !p.d || p.y >= ty) return;
+      var k = pad2(p.m) + "-" + pad2(p.d);
+      days[k] = (days[k] || 0) + 1;
+      months[p.m] = (months[p.m] || 0) + 1;
+    });
+    return { days: days, months: months, ty: ty };
+  }
+  function renderMemPick() {
+    var sheet = $("#memPickSheet"); if (!sheet) return;
+    var ty = parts(today).y;
+    var maxD = memPick.m === 2 ? 29 : daysInMonth(ty, memPick.m);
+    memPick.d = Math.min(Math.max(1, memPick.d), maxD);
+    var cnt = memPickCounts();
+    var mHtml = "";
+    for (var m = 1; m <= 12; m++) {
+      var mc = cnt.months[m] || 0;
+      mHtml += '<button class="mp-chip' + (m === memPick.m ? " on" : "") + (mc ? " has-rec" : "") + '" type="button" data-mp-month="' + m + '" aria-pressed="' + (m === memPick.m ? "true" : "false") + '">' + m + "월" + (mc ? '<span class="mp-mcnt">' + mc + "</span>" : "") + "</button>";
+    }
+    var dHtml = "";
+    var mDaysWithRec = 0;
+    for (var d = 1; d <= 31; d++) {
+      var disabled = d > maxD;
+      var key = pad2(memPick.m) + "-" + pad2(d);
+      var dc = cnt.days[key] || 0;
+      if (dc && !disabled) mDaysWithRec++;
+      var on = d === memPick.d && !disabled;
+      dHtml += '<button class="mp-chip' + (on ? " on" : "") + (dc ? " has-rec" : "") + '" type="button" data-mp-day="' + d + '"' + (disabled ? " disabled" : "") + ' aria-pressed="' + (on ? "true" : "false") + '" aria-label="' + memPick.m + "월 " + d + "일" + (dc ? ", 과거 기록 " + dc + "편" : "") + '">' + d + "</button>";
+    }
+    var kSel = pad2(memPick.m) + "-" + pad2(memPick.d);
+    var dcSel = cnt.days[kSel] || 0;
+    var hintCls = dcSel ? "mp-hint" : "mp-hint empty";
+    var hintTxt = (dcSel
+      ? memPick.m + "월 " + memPick.d + "일 · 과거 기록이 " + dcSel + "편 있어요"
+      : memPick.m + "월 " + memPick.d + "일 · 아직 과거 기록이 없어요") +
+      (mDaysWithRec ? " · " + memPick.m + "월에는 기록 있는 날이 " + mDaysWithRec + "일" : "") +
+      " · 날짜를 누르면 바로 열려요";
+    sheet.innerHTML =
+      '<div class="sheet-grip" aria-hidden="true"><span></span></div>' +
+      '<div class="cj-head"><b class="cj-title">📅 날짜 선택</b><button class="dt-btn solid" type="button" id="memPickCloseBtn" aria-label="닫기" style="width:34px;height:34px">' + icon("x") + "</button></div>" +
+      '<div class="cj-body">' +
+      '<p class="cj-sub">연도와 상관없이 <b>M월 D일</b>의 과거 기록을 모아서 봐요. 파란 점이 있는 날은 예전 기록이 있어요.</p>' +
+      '<div class="mp-label">월</div><div class="mp-months" role="group" aria-label="월 선택">' + mHtml + "</div>" +
+      '<div class="mp-label">일</div><div class="mp-days" role="group" aria-label="일 선택">' + dHtml + "</div>" +
+      '<div class="' + hintCls + '" id="memPickHint">' + esc(hintTxt) + "</div>" +
+      '<div class="cj-actions"><button class="btn btn-soft" type="button" id="memPickTodayBtn">' + icon("rotate") + "오늘로 돌아가기</button></div>" +
+      "</div>";
+  }
+  function openMemPick() {
+    navGuardPush();
+    var bp = parts(state.memDate || today);
+    memPick.m = bp.m || 1; memPick.d = bp.d || 1;
+    renderMemPick();
+    var root = $("#memPickRoot"); if (!root) return;
+    root.hidden = false;
+    lockBodyScroll(true);
+    var body = root.querySelector(".cj-body"); if (body) body.scrollTop = 0;
+  }
+  function closeMemPick() {
+    var root = $("#memPickRoot"); if (!root || root.hidden) return;
+    root.hidden = true;
+    if (!anyOverlayOpen()) lockBodyScroll(false);
+  }
+  function applyMemPick() {
+    var ty = parts(today).y;
+    var maxD = memPick.m === 2 ? 29 : daysInMonth(ty, memPick.m);
+    var d = Math.min(Math.max(1, memPick.d), maxD);
+    var ds = ty + "-" + pad2(memPick.m) + "-" + pad2(d);
+    closeMemPick();
+    state.memDate = ds; state.memYear = null;
+    if (state.view !== "memories") setView("memories"); else renderMemories();
+    try { window.scrollTo(0, 0); } catch (e) {}
+    toast(memPick.m + "월 " + d + "일의 추억을 보고 있어요", { icon: "memories", duration: 2200 });
   }
   function bindMemoryScroll() {
     var hero = $("#memHero");
@@ -3347,6 +3773,7 @@
   function openDetail(id) {
     var e = state.entries.find(function (x) { return x.id === id; });
     if (!e) return;
+    navGuardPush();
     state.detailId = id;
     renderDetail();
     $("#detailRoot").hidden = false;
@@ -4104,6 +4531,7 @@
   }
   function openAiIllustration(ctx) {
     if (!ctx) return;
+    navGuardPush();
     if (!aiContextHasContent(ctx)) {
       toast("제목이나 내용을 먼저 적어주세요 · AI 삽화는 글을 바탕으로 만들어요", { type: "warn", icon: "info", duration: 2600 });
       return;
@@ -4414,6 +4842,7 @@
      7. 휴지통 시트
      ============================================================ */
   function openTrash() {
+    navGuardPush();
     renderTrash();
     $("#trashRoot").hidden = false;
     lockBodyScroll(true);
@@ -4585,6 +5014,7 @@
     return cover + '<div class="pdf-body">' + monthsHtml + "</div>" + footer;
   }
   function openPdfPreview() {
+    navGuardPush();
     var paper = $("#pdfPaper"); if (!paper) return;
     paper.innerHTML = buildPdfHtml();
     var root = $("#pdfRoot"); root.hidden = false;
@@ -4910,10 +5340,11 @@
      10. 이벤트 연결
      ============================================================ */
   function bindStatic() {
+    initNavGuard(); // v1.1.5 — Android 시스템 뒤로가기 통합 히스토리 가드(상시 센티넬 1개)
     bindEdgeBack();
     bindSwipeDismiss();
     // 탭 이동
-    $$("[data-tab]").forEach(function (b) { b.addEventListener("click", function () { setView(b.getAttribute("data-tab")); }); });
+    $$("[data-tab]").forEach(function (b) { b.addEventListener("click", function () { onTabClick(b.getAttribute("data-tab")); }); });
     // 테마(PC 사이드바 세그먼트 — 설정 › 화면의 세그먼트는 #backupContent 위임으로 처리)
     $$("[data-theme-set]").forEach(function (b) { b.addEventListener("click", function () { setTheme(b.getAttribute("data-theme-set")); }); });
     $("#tbSearchBtn").addEventListener("click", function () { if (state.view !== "list") setView("list"); var inp = $("#listSearch"); inp.focus(); window.scrollTo({ top: 0, behavior: "smooth" }); });
@@ -4969,6 +5400,28 @@
       else { closeDayPanel(); renderCalendar(); }
     });
     bindCalendarSwipe();
+    // v1.1.5 — 년월 터치 → 특정 날짜로 이동 팝업
+    var calTitleBtn = $("#calTitle");
+    if (calTitleBtn) calTitleBtn.addEventListener("click", openCalJump);
+    var calJumpRoot = $("#calJumpRoot");
+    if (calJumpRoot) {
+      calJumpRoot.addEventListener("click", function (ev) {
+        if (ev.target.closest(".modal-backdrop") || ev.target.closest("#calJumpCloseBtn")) { closeCalJump(); return; }
+        if (ev.target.closest("#calJumpTodayBtn")) { jumpCalendarToDate(today, { today: true }); return; }
+        if (ev.target.closest("#calJumpGoBtn")) {
+          var inp = $("#calJumpDate");
+          var v = inp ? String(inp.value || "") : "";
+          if (!jumpCalendarToDate(v)) toast("날짜를 먼저 골라주세요 (예: 2026-05-14)", { type: "warn", icon: "info" });
+          return;
+        }
+      });
+      calJumpRoot.addEventListener("input", function (ev) { if (ev.target && ev.target.id === "calJumpDate") syncCalJumpFromDate(); });
+      calJumpRoot.addEventListener("change", function (ev) {
+        if (!ev.target) return;
+        if (ev.target.id === "calJumpDate") syncCalJumpFromDate();
+        else if (ev.target.id === "calJumpYear" || ev.target.id === "calJumpMonth") syncCalJumpFromSelects();
+      });
+    }
     $("#dayBackdrop").addEventListener("click", closeDayPanel);
     $("#dayPanel").addEventListener("click", function (ev) {
       if (ev.target.closest("#dpCloseBtn")) { closeDayPanel(); return; }
@@ -4985,6 +5438,20 @@
     });
     var memTodayBtn = $("#memTodayBtn");
     if (memTodayBtn) memTodayBtn.addEventListener("click", goMemoriesToday);
+    // v1.1.5 — 추억 탭 날짜(월·일) 선택 팝업
+    var memPickerBtn = $("#memPickerBtn");
+    if (memPickerBtn) memPickerBtn.addEventListener("click", openMemPick);
+    var memPickRoot = $("#memPickRoot");
+    if (memPickRoot) {
+      memPickRoot.addEventListener("click", function (ev) {
+        if (ev.target.closest(".modal-backdrop") || ev.target.closest("#memPickCloseBtn")) { closeMemPick(); return; }
+        if (ev.target.closest("#memPickTodayBtn")) { closeMemPick(); goMemoriesToday(); return; }
+        var mmb = ev.target.closest("[data-mp-month]");
+        if (mmb) { memPick.m = Number(mmb.getAttribute("data-mp-month")) || 1; renderMemPick(); return; }
+        var ddb = ev.target.closest("[data-mp-day]");
+        if (ddb && !ddb.disabled) { memPick.d = Number(ddb.getAttribute("data-mp-day")) || 1; applyMemPick(); return; }
+      });
+    }
     $("#memContent").addEventListener("click", function (ev) {
       var hero = ev.target.closest(".hero-card[data-entry]"); if (hero) { openDetail(hero.getAttribute("data-entry")); return; }
       var card = ev.target.closest("[data-entry]"); if (card) { openDetail(card.getAttribute("data-entry")); return; }
@@ -5262,6 +5729,8 @@
     // ESC
     document.addEventListener("keydown", function (ev) {
       if (ev.key !== "Escape") return;
+      if (!$("#calJumpRoot").hidden) { closeCalJump(); return; }
+      if (!$("#memPickRoot").hidden) { closeMemPick(); return; }
       if (!$("#confirmRoot").hidden) { closeConfirm(false); return; }
       if (lock.visible && lock.mode === "preview") { hideLock(); return; }
       if (!$("#pdfRoot").hidden) { closePdfPreview(); return; }
@@ -5397,6 +5866,18 @@
     themeApi: { set: setTheme, resolved: resolvedTheme, current: function () { return state.prefs.theme; } },
     fontApi: { get: function () { return state.fontScale; }, set: setFontScale, step: stepFontScale },
     edgeApi: { action: edgeBackAction, tabHistory: function () { return tabHistory.slice(); }, state: edgeBack, zone: EDGE_ZONE, dist: EDGE_DIST, slope: EDGE_SLOPE, flushComposer: flushComposerOnExit },
+    // v1.1.5 진단 훅 — 통합 히스토리 가드 · 날짜 이동/선택 팝업
+    navApi: {
+      state: function () { return { active: navGuard.active, armed: navGuard.exitArmedUntil > Date.now(), exitArmedUntil: navGuard.exitArmedUntil, historyState: (function () { try { return history.state; } catch (e) { return null; } })(), historyLength: history.length }; },
+      push: navGuardPush, back: onNavPopstate, closeTopOverlay: closeTopOverlay, exitWindowMs: EXIT_BACK_WINDOW_MS
+    },
+    calJumpApi: { open: openCalJump, close: closeCalJump, jump: jumpCalendarToDate, retap: calendarTabRetap },
+    calApi: {
+      anim: function () { return { busy: calAnim.busy, pendingDir: calAnim.pendingDir, lastFinishReason: calAnim.lastFinishReason, slides: calAnim.slides }; },
+      swipe: function () { return { active: calSwipe.active, dragging: calSwipe.dragging, source: calSwipe.source, dx: calSwipe.dx, rafId: calRafId, pendingTf: calPendingTransform }; },
+      monthYmAdd: monthYmAdd
+    },
+    memPickApi: { open: openMemPick, close: closeMemPick, apply: applyMemPick },
     swipeApi: { dist: SWIPE_CLOSE_DIST, vel: SWIPE_CLOSE_VEL, flickDist: SWIPE_CLOSE_FLICK_DIST, zone: EDGE_ZONE, state: function () { return swipeClose ? { source: swipeClose.source, key: swipeClose.key, dragging: swipeClose.dragging, dy: swipeClose.dy, vy: swipeClose.vy, startX: swipeClose.startX, startY: swipeClose.startY, fromHead: swipeClose.fromHead } : null; } },
     monthlyApi: { get: function () { return deepCopy(state.monthly); }, due: monthlyBackupDue, run: maybeRunMonthlyBackup, setEnabled: setMonthlyEnabled, file: MONTHLY_BACKUP_FILE },
     // v1.1.3(asset) AI 삽화 진단 훅

@@ -22,7 +22,7 @@
       if (isFinite(fs) && fs >= 80 && fs <= 130) document.documentElement.style.setProperty("--font-scale", (fs / 100).toFixed(2));
     } catch (e) {} })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=1.1.4" />
+  <link rel="stylesheet" href="styles.css?v=1.1.5" />
   <!-- Firebase compat SDK 10.14.1 — 하루투두(harutodo-bf5c7)와 같은 프로젝트·같은 버전(지연 로드, 오프라인에서는 실패해도 앱은 그대로 동작) -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" defer></script>
@@ -132,7 +132,8 @@
         </div>
         <div class="cal-head">
           <div class="cal-head-text">
-            <div class="cal-month" id="calTitle">2027년 1월</div>
+            <!-- v1.1.5 — 년월 터치 → 특정 날짜로 이동 팝업 -->
+            <button class="cal-month" id="calTitle" type="button" aria-haspopup="dialog" aria-label="년월을 눌러 특정 날짜로 이동">2027년 1월</button>
             <div class="cal-sub" id="calSub"></div>
           </div>
           <div class="cal-nav">
@@ -186,6 +187,8 @@
             <button id="memPrev" class="date-arrow" type="button" aria-label="어제"><svg class="ic"><use href="#i-chev-left"/></svg></button>
             <button id="memDateLabel" class="date-label" type="button"></button>
             <button id="memNext" class="date-arrow" type="button" aria-label="내일"><svg class="ic"><use href="#i-chev-right"/></svg></button>
+            <!-- v1.1.5 — 연도 무관 M월 D일 날짜 선택 팝업 -->
+            <button id="memPickerBtn" class="mem-pick-btn" type="button" aria-haspopup="dialog" aria-label="추억 볼 날짜 선택">📅 날짜 선택 <span class="mp-caret" aria-hidden="true">▾</span></button>
           </div>
         </div>
         <div id="memContent"></div>
@@ -251,6 +254,18 @@
     </section>
   </div>
 
+  <!-- v1.1.5 캘린더 특정 날짜로 이동 팝업 -->
+  <div class="modal-root cal-jump-root" id="calJumpRoot" hidden>
+    <div class="modal-backdrop" data-close="calJump"></div>
+    <article class="sheet cal-jump-sheet" id="calJumpSheet" role="dialog" aria-modal="true" aria-label="특정 날짜로 이동"></article>
+  </div>
+
+  <!-- v1.1.5 추억 탭 날짜(월·일) 선택 팝업 -->
+  <div class="modal-root mem-pick-root" id="memPickRoot" hidden>
+    <div class="modal-backdrop" data-close="memPick"></div>
+    <article class="sheet mem-pick-sheet" id="memPickSheet" role="dialog" aria-modal="true" aria-label="추억 볼 날짜 선택"></article>
+  </div>
+
   <div class="modal-root confirm-root" id="confirmRoot" hidden>
     <div class="modal-backdrop" data-close="confirm"></div>
     <div class="confirm-box" id="confirmBox" role="alertdialog" aria-modal="true"></div>
@@ -286,7 +301,7 @@
 
   <script src="sample-data.js"></script>
   <script src="samples/dayone-sample.js"></script>
-  <script src="r2-client.js?v=1.1.4"></script>
-  <script src="app.js?v=1.1.4"></script>
+  <script src="r2-client.js?v=1.1.5"></script>
+  <script src="app.js?v=1.1.5"></script>
 </body>
 </html>
