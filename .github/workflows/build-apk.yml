@@ -1,0 +1,63 @@
+name: Build DayLog Android APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Prepare APK filename
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk daylog-debug.apk
+          ls -l daylog-debug.apk
+          sha256sum daylog-debug.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: daylog-android-apk
+          path: daylog-debug.apk
+          retention-days: 30
+
+      - name: Publish Latest APK Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: 데이로그 DayLog Android APK
+          body: |
+            데이로그(DayLog) 최신 안드로이드 APK입니다.
+            - 패키지명: `com.daylog.app`
+            - 버전: `versionName 1.1.0` (`versionCode 1`)
+            - GitHub Pages(`https://kig0402.github.io/daylog/`)를 WebView로 불러오는 래퍼라, 웹만 고치면 재설치 없이 반영됩니다.
+            - 진짜 안드로이드 지문인식(`BiometricPrompt`, `window.DayLogNative`) · 파일 선택(Day One JSON·사진) · 인쇄/PDF 저장(`window.print()`) · blob 다운로드 저장 · 뒤로가기 · 테마 연동 상태바 포함
+            - 표준 debug 서명 빌드입니다.
+          files: daylog-debug.apk
+          make_latest: true
+          overwrite_files: true
