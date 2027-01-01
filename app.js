@@ -17,6 +17,12 @@
        ② 상단 헤더 테마 토글 제거 · 시스템 주간/야간 변경 시 실시간 자동 전환(DayLogNative.setSystemTheme)
        ③ 매월 1일 자동 백업(매달 첫 실행 시 daylog-latest-backup.json 1회 · 같은 달 중복 방지 · 빈 일기장 가드)
        ④ 글자 밀림(섹션 제목 낱글자 줄바꿈) 근본 수정 — section-title 세로 스택 · R2 카드 대형 글자 대응
+   - v1.1.6 (asset — 웹 전용):
+       ① R2 업로드 원본을 400px 썸네일(src) 대신 1600px 본문용 WebP(fullSrc)로 전송 · 완료/실패 토스트
+       ② 상세 히어로·갤러리는 1600px fullSrc 우선, 목록·캘린더·추억 썸네일은 400px src 유지
+       ③ r2Key만 있는 사진(다른 기기·캐시 삭제)은 presignGet 서명 GET URL로 R2 1600px 자동 로드(로딩/실패 자리표시자)
+       ④ 사진마다 [고화질 저장] 버튼(R2 1600px → 로컬 fullSrc → src 폴백 · triggerDownload)
+       ⑤ Firestore 직렬화에는 fullSrc를 절대 넣지 않고 r2Key/메타만 보관
    - v1.1.5 (asset — 웹 전용):
        ① 캘린더 오늘·선택 테두리 inset 링(잘림 0px) · 셀 날씨 배지 제거(다른 화면 날씨는 유지)
        ② 상단 년월 터치 → 특정 날짜 이동 팝업 · 하단 캘린더 탭 재터치 → 오늘 복귀
@@ -473,7 +479,9 @@
   }
   function stampOfEntry(e) {
     return [e.date || "", e.time || "", e.title || "", String((e.body || "").length), String(e.updatedAt || ""), String(e.rev || 0),
-      (e.tags || []).join(","), String(entryPhotoCount(e)), e.location || "", JSON.stringify(e.weather || null)].join("|");
+      (e.tags || []).join(","), String(entryPhotoCount(e)), e.location || "", JSON.stringify(e.weather || null),
+      /* v1.1.6 — R2 업로드 성공 시 붙는 r2Key도 IndexedDB에 기록되도록 지문에 포함 */
+      (e.photos || []).map(function (p) { return (p && typeof p === "object") ? String(p.r2Key || "") : ""; }).join(",")].join("|");
   }
   function stampOfTrash(t) {
     var e = t.entry || {};
@@ -763,7 +771,8 @@
     return v;
   }
   /* Firestore 문서에는 사진 원본(dataURL)을 절대 넣지 않는다(1MB 문서 제한·용량 보호).
-     로컬 사진은 IndexedDB/R2에만 두고, 원격에는 ref/r2Key/메타만 보관한다. */
+     로컬 사진은 IndexedDB/R2에만 두고, 원격에는 ref/r2Key/메타만 보관한다.
+     v1.1.6 — 1600px 본문용 fullSrc(dataURL)도 여기에 절대 포함하지 않는다(허용 필드만 골라 담는 화이트리스트 구조). */
   function cloudPhotos(photos) {
     return (photos || []).map(function (p) {
       if (typeof p === "string") return { ref: p };
@@ -1245,16 +1254,109 @@
   }
 
   /* ---------- 사진 ---------- */
-  function resolvePhoto(p) {
+  /* v1.1.6 — 사진 객체를 정규화: 400px 썸네일(src) · 1600px 본문용(fullSrc) · R2 키(r2Key).
+     예전에는 src만 있는 사진만 사진으로 쳤으나, 이제 r2Key만 있는 사진(다른 기기·캐시 삭제)도 사진으로 센다. */
+  function photoSourceInfo(p) {
     if (typeof p === "string") {
       var m = PHOTOS[p];
-      return m ? { src: m.src, alt: m.alt || "사진" } : null;
+      return m ? { src: m.src, fullSrc: "", r2Key: "", alt: m.alt || "사진", isAiIllustration: false } : null;
     }
-    if (p && p.src) return { src: p.src, alt: p.alt || "사진", isAiIllustration: !!p.isAiIllustration };
-    return null;
+    if (!p || typeof p !== "object") return null;
+    var src = typeof p.src === "string" ? p.src : "";
+    var fullSrc = typeof p.fullSrc === "string" ? p.fullSrc : "";
+    var r2Key = typeof p.r2Key === "string" ? p.r2Key : "";
+    if (!src && !fullSrc && !r2Key) return null;
+    return { src: src, fullSrc: fullSrc, r2Key: r2Key, alt: p.alt || "사진", isAiIllustration: !!p.isAiIllustration };
   }
+  function resolvePhoto(p) { return photoSourceInfo(p); }
   function entryPhotos(e) { return (e.photos || []).map(resolvePhoto).filter(Boolean); }
   function entryPhotoCount(e) { return entryPhotos(e).length + (e.photoRefs || 0); }
+
+  /* ---------- v1.1.6: r2Key 기반 R2 1600px 사진 자동 불러오기 (presignGet · 5분 만료 서명 GET URL) ----------
+     - 로컬 고화질(fullSrc)·썸네일(src)이 있으면 로컬을 먼저 쓰고, 둘 다 없고 r2Key만 있으면 R2에서 불러온다.
+     - 불러오는 동안 자리표시자(구름+화살표 SVG)를 보여주고, 실패(오프라인·미로그인)하면 깨진 이미지 대신
+       실패 자리표시자와 안내 문구를 남긴다. */
+  var R2_PLACEHOLDER_SRC = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#DCE4EE"/><g fill="none" stroke="#7C8DA3" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M41 74h38a12 12 0 0 0 1-23.9A18 18 0 0 0 44 53a10.5 10.5 0 0 0-3 21z"/><path d="M60 58v22M51 72l9 9 9-9"/></g></svg>');
+  var R2_FAIL_PLACEHOLDER_SRC = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="#E7E2E2"/><g fill="none" stroke="#B08A8A" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M41 74h38a12 12 0 0 0 1-23.9A18 18 0 0 0 44 53a10.5 10.5 0 0 0-3 21z"/><path d="M52 62l16 14M68 62l-16 14"/></g></svg>');
+  var r2Inflight = {}; // r2Key -> Promise<url> (같은 사진의 동시 중복 요청 방지)
+  function r2IdToken() {
+    try {
+      var cu = cloud.auth && cloud.auth.currentUser;
+      if (!cu || typeof cu.getIdToken !== "function") return Promise.resolve("");
+      return Promise.resolve(cu.getIdToken()).catch(function () { return ""; });
+    } catch (e) { return Promise.resolve(""); }
+  }
+  function r2PhotoAvailable() {
+    return !!(window.DayLogR2 && window.DayLogR2.isConfigured() && cloud.user && state.scope === cloudRealScope());
+  }
+  /* r2-client.presignGet은 만료 45초 전까지 서명 URL을 캐시해 재사용한다. */
+  function loadR2PhotoUrl(key, opts) {
+    opts = opts || {};
+    var r2 = window.DayLogR2;
+    if (!key || !r2 || !r2.isConfigured() || !r2.validKey(key) || !r2PhotoAvailable()) return Promise.reject(new Error("r2-unavailable"));
+    if (!opts.force && r2Inflight[key]) return r2Inflight[key];
+    var p = r2IdToken().then(function (idToken) {
+      if (!idToken) throw new Error("no-token");
+      return r2.presignGet({ idToken: idToken, key: key, force: !!opts.force });
+    }).then(function (res) {
+      delete r2Inflight[key];
+      if (!res || !res.url) throw new Error("no-url");
+      return res.url;
+    }, function (err) { delete r2Inflight[key]; throw err; });
+    r2Inflight[key] = p;
+    return p;
+  }
+  /* 사진 <img> 태그 생성 — opts.hi=true(상세·히어로)는 1600px fullSrc 우선, 그 외(목록·캘린더·추억 썸네일)는 400px src 우선.
+     로컬이 전혀 없고 r2Key만 있으면 자리표시자 + data-r2key → hydrateR2Photos()가 presignGet URL로 바꿔 끼운다. */
+  function photoImgHtml(ph, opts) {
+    opts = opts || {};
+    var cls = String(opts.cls || "").trim();
+    var alt = esc(opts.alt != null ? opts.alt : ((ph && ph.alt) || "사진"));
+    var extra = (opts.loading ? ' loading="' + opts.loading + '"' : "") + (opts.decoding === "async" ? ' decoding="async"' : "") + (opts.style ? ' style="' + opts.style + '"' : "");
+    if (!ph) return "";
+    var local = opts.hi ? (ph.fullSrc || ph.src || "") : (ph.src || ph.fullSrc || "");
+    if (local) return '<img' + (cls ? ' class="' + cls + '"' : "") + ' src="' + esc(local) + '" alt="' + alt + '"' + extra + ">";
+    if (ph.r2Key) return '<img class="' + (cls + " r2-remote r2-pending").trim() + '" src="' + R2_PLACEHOLDER_SRC + '" data-r2key="' + esc(ph.r2Key) + '" alt="' + alt + '"' + extra + ">";
+    return "";
+  }
+  function r2NoteHtml() { return '<span class="r2-note" data-r2note="1">' + icon("cloud") + "<span>R2에서 고화질 사진 불러오는 중…</span></span>"; }
+  function r2SetNote(img, state) {
+    var parent = img && img.parentElement; if (!parent) return;
+    var note = parent.querySelector(".r2-note");
+    if (!note) return;
+    if (state === "ok") { if (note.parentNode) note.parentNode.removeChild(note); return; }
+    if (state === "err") {
+      note.classList.add("err");
+      note.innerHTML = icon("cloud") + "<span>R2 사진을 불러오지 못했어요 · 연결·로그인 확인</span>";
+    }
+  }
+  function attachR2Photo(img) {
+    var key = img.getAttribute("data-r2key");
+    if (!key || img.getAttribute("data-r2state")) return;
+    img.setAttribute("data-r2state", "loading");
+    loadR2PhotoUrl(key).then(function (url) {
+      if (!img.parentNode) return;
+      img.src = url;
+      img.setAttribute("data-r2state", "ok");
+      img.classList.remove("r2-pending"); img.classList.add("r2-ok");
+      r2SetNote(img, "ok");
+    }).catch(function () {
+      if (!img.parentNode) return;
+      img.src = R2_FAIL_PLACEHOLDER_SRC;
+      img.setAttribute("data-r2state", "err");
+      img.classList.remove("r2-pending"); img.classList.add("r2-err");
+      r2SetNote(img, "err");
+    });
+  }
+  /* 렌더된 DOM 안의 r2Key 전용 사진을 찾아 presignGet으로 불러온다(로컬 src가 있으면 아무것도 하지 않음). */
+  function hydrateR2Photos(root) {
+    var scopeEl = root || document;
+    if (!scopeEl || !scopeEl.querySelectorAll) return;
+    var nodes = scopeEl.querySelectorAll('img[data-r2key]:not([data-r2state])');
+    for (var i = 0; i < nodes.length; i++) attachR2Photo(nodes[i]);
+  }
 
   /* ---------- 조회 ---------- */
   function sortDesc(list) {
@@ -2160,6 +2262,7 @@
   }
   function renderAll() {
     renderList(); renderCalendar(); renderMemories(); renderBackup(); updateChrome();
+    hydrateR2Photos(); // v1.1.6 — r2Key만 있는 사진을 presignGet으로 자동 로드
   }
   function updateChrome() {
     var mem = memoriesFor(today);
@@ -2195,7 +2298,7 @@
       el.innerHTML = '<span class="tb-badge">' + icon("memories") + '</span><span class="tb-text"><span class="tb-kicker"><i></i>과거의 오늘 · ' + p.m + "월 " + p.d + '일</span><span class="tb-title">오늘의 기록을 남겨보세요</span><span class="tb-sub">내년 오늘, 이 글이 추억이 돼요</span></span><span class="tb-chev">' + icon("chev-right") + "</span>";
       return;
     }
-    var thumbs = photos.slice(0, 2).map(function (ph) { return '<img src="' + esc(ph.src) + '" alt="">'; }).join("");
+    var thumbs = photos.slice(0, 2).map(function (ph) { return photoImgHtml(ph, { alt: "" }); }).join("");
     el.innerHTML =
       '<span class="tb-badge">' + icon("memories") + "</span>" +
       '<span class="tb-text">' +
@@ -2243,7 +2346,7 @@
     var excerpt = String(e.body || "").replace(/\n+/g, " ").trim();
     var thumb = "";
     if (ph.length) {
-      thumb = '<span class="entry-thumb"><img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '" loading="lazy">' + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-thumb">AI 삽화</span>' : "") + (total > 1 ? '<span class="thumb-count">' + total + "</span>" : "") + "</span>";
+      thumb = '<span class="entry-thumb">' + photoImgHtml(ph[0], { alt: ph[0].alt, loading: "lazy" }) + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-thumb">AI 삽화</span>' : "") + (total > 1 ? '<span class="thumb-count">' + total + "</span>" : "") + "</span>";
     } else if (total > 0) {
       thumb = '<span class="entry-thumb" style="display:grid;place-items:center;color:var(--text-3)">' + icon("image") + (total > 1 ? '<span class="thumb-count">' + total + "</span>" : "") + "</span>";
     }
@@ -2292,6 +2395,7 @@
     var endnote = '<div class="list-endnote">' + icon("lock") + "여기까지 " + list.length + "편" + (remain > 0 ? " (전체 " + all.length + "편)" : "") + " · 모든 기록은 이 기기에 안전하게 보관돼요</div>";
     var sideHtml = buildListSide();
     cont.innerHTML = '<div class="list-layout"><div class="list-main">' + groupsHtml + moreHtml + endnote + '</div><aside class="list-side">' + sideHtml + "</aside></div>";
+    hydrateR2Photos(cont);
   }
   function buildListSide() {
     var ym = today.slice(0, 7), mp = parts(today);
@@ -2304,7 +2408,7 @@
       '<div class="card side-card"><h4>' + icon("calendar") + fmtMonth(mp.y, mp.m) + " 기록</h4>" +
       '<div class="sc-mini-stats"><div class="sc-mini"><b>' + monthEntries.length + '</b><span>일기</span></div><div class="sc-mini"><b>' + monthPhotos + '</b><span>사진</span></div><div class="sc-mini"><b>' + state.entries.length + '</b><span>전체 일기</span></div></div></div>' +
       '<div class="card side-card"><h4>' + icon("image") + "최근 사진</h4>" +
-      (latestPhotos.length ? '<div class="side-photo-strip">' + latestPhotos.map(function (ph) { return '<img src="' + esc(ph.src) + '" alt="' + esc(ph.alt) + '">'; }).join("") + "</div>" : '<p>아직 사진이 없어요.</p>') +
+      (latestPhotos.length ? '<div class="side-photo-strip">' + latestPhotos.map(function (ph) { return photoImgHtml(ph, { alt: ph.alt }); }).join("") + "</div>" : '<p>아직 사진이 없어요.</p>') +
       "</div>" +
       '<div class="card side-card"><h4>' + icon("shield") + "기록 지킴이</h4><p>마지막 백업 · " + esc(fmtStamp(state.prefs.lastBackup)) + "<br>일기 " + state.entries.length + "편 · 사진 " + totalPhotos + "장 · WebP 2벌 보관</p>" +
       '<button class="btn btn-soft btn-sm btn-block" type="button" data-goto-backup="1" style="margin-top:11px">백업 · 안전장치 보기</button></div>'
@@ -2380,7 +2484,7 @@
       var inner = "";
       if (count > 0) {
         cls += " has-photo";
-        if (ph.length) inner += '<img src="' + esc(ph[0].src) + '" alt="" loading="lazy" decoding="async">' + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-cal">AI 삽화</span>' : "");
+        if (ph.length) inner += photoImgHtml(ph[0], { alt: "", loading: "lazy", decoding: "async" }) + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-cal">AI 삽화</span>' : "");
         else inner += '<span style="position:absolute;inset:0;display:grid;place-items:center;color:#fff;background:linear-gradient(150deg,#4CC0FF,#1D9BF0 60%,#2B6FCB)">' + icon("image") + "</span>";
         inner += '<span class="cal-daynum">' + d + "</span>";
         if (count > 1) inner += '<span class="cal-count">' + count + "</span>";
@@ -2446,6 +2550,9 @@
       curEl.innerHTML = buildMonthGridHtml(ym, byMonth);
     }
     resetCalTrack();
+    hydrateR2Photos(($("#calGrid") || document));
+    if ($("#calGridPrev")) hydrateR2Photos($("#calGridPrev"));
+    if ($("#calGridNext")) hydrateR2Photos($("#calGridNext"));
     renderDayPanel();
   }
   /* v1.1.5 — 드래그 중이던 DOM 노드를 패널 사이로 이동(재파싱·이미지 재디코딩 없이 재사용) */
@@ -2493,6 +2600,7 @@
     if (track) { try { void track.offsetWidth; } catch (e) {} } // 전환 종료 후 리셋을 레이아웃에 확정 → 다음 드래그가 끊김 없이 시작
     syncCalendarSelection();
     updateCalHeader(newYm, monthEntries);
+    hydrateR2Photos($("#calTrack") || document);
     renderDayPanel();
   }
   function finishCalSlide(reason) {
@@ -2705,7 +2813,7 @@
     if (list.length) {
       html += '<div class="dp-list">' + list.map(function (e) {
         var ph = entryPhotos(e);
-        var thumb = ph.length ? '<img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '">' : "";
+        var thumb = ph.length ? photoImgHtml(ph[0], { alt: ph[0].alt }) : "";
         var ex = String(e.body || "").replace(/\n+/g, " ").trim();
         var dws = weatherSnapshot(e.weather);
         var dwx = (dws && (dws.label || dws.temp !== null)) ? '<span class="dp-wx">' + esc((dws.icon || "🌤️") + " " + weatherCompactText(dws)) + "</span>" : "";
@@ -2720,6 +2828,7 @@
         '<button class="btn btn-primary btn-sm" type="button" data-new-date="' + ds + '">' + icon("plus") + " 이 날 일기 쓰기</button></div>";
     }
     $("#dayPanelInner").innerHTML = html;
+    hydrateR2Photos($("#dayPanelInner"));
   }
 
   /* ============================================================
@@ -2892,7 +3001,7 @@
     var heroCards = mem.map(function (m, i) {
       var e = m.entries[0];
       var ph = entryPhotos(e);
-      var img = ph.length ? '<img class="hero-img" src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '">' : '<div class="hero-img" style="background:linear-gradient(150deg,#4CC0FF,#1D9BF0 55%,#2B6FCB)"></div>';
+      var img = ph.length ? photoImgHtml(ph[0], { cls: "hero-img", alt: ph[0].alt, hi: true }) : '<div class="hero-img" style="background:linear-gradient(150deg,#4CC0FF,#1D9BF0 55%,#2B6FCB)"></div>';
       if (ph.length && ph[0].isAiIllustration) img += '<span class="ai-badge ai-badge-hero">AI 삽화</span>';
       var count = entryPhotoCount(e);
       var meta = [];
@@ -2923,7 +3032,7 @@
       }
       var cards = found.entries.map(function (e, idx) {
         var ph = entryPhotos(e);
-        var thumb = ph.length ? '<img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '" loading="lazy">' : "";
+        var thumb = ph.length ? photoImgHtml(ph[0], { alt: ph[0].alt, loading: "lazy" }) : "";
         var ex = String(e.body || "").replace(/\n+/g, " ").trim();
         var tws = weatherSnapshot(e.weather);
         var twx = (tws && (tws.label || tws.temp !== null)) ? '<span class="tl-wx" title="' + esc(weatherSourceLabel(tws.source)) + '">' + esc((tws.icon || "🌤️") + " " + weatherCompactText(tws)) + "</span>" : "";
@@ -2941,13 +3050,13 @@
       m.entries.forEach(function (e) {
         var ph = entryPhotos(e);
         ph.forEach(function (x, i) {
-          reel.push({ src: x.src, alt: x.alt, year: m.year, entryId: e.id, isAi: !!x.isAiIllustration, more: i === 0 && ph.length > 1 ? ph.length : 0 });
+          reel.push({ src: x.src, fullSrc: x.fullSrc || "", r2Key: x.r2Key || "", alt: x.alt, year: m.year, entryId: e.id, isAi: !!x.isAiIllustration, more: i === 0 && ph.length > 1 ? ph.length : 0 });
         });
       });
     });
     var reelHtml = reel.length
       ? '<div class="photo-grid">' + reel.map(function (r) {
-          return '<button class="reel-item" type="button" data-entry="' + esc(r.entryId) + '" aria-label="' + r.year + "년 사진 " + esc(r.alt) + '"><img src="' + esc(r.src) + '" alt="' + esc(r.alt) + '" loading="lazy">' + (r.isAi ? '<span class="ai-badge ai-badge-reel">AI 삽화</span>' : "") + '<span class="reel-year">' + r.year + "</span>" + (r.more ? '<span class="reel-more">+' + (r.more - 1) + "</span>" : "") + "</button>";
+          return '<button class="reel-item" type="button" data-entry="' + esc(r.entryId) + '" aria-label="' + r.year + "년 사진 " + esc(r.alt) + '">' + photoImgHtml(r, { alt: r.alt, loading: "lazy" }) + (r.isAi ? '<span class="ai-badge ai-badge-reel">AI 삽화</span>' : "") + '<span class="reel-year">' + r.year + "</span>" + (r.more ? '<span class="reel-more">+' + (r.more - 1) + "</span>" : "") + "</button>";
         }).join("") + "</div>"
       : '<div class="tl-missing">' + icon("image") + "이 날의 사진은 아직 없어요</div>";
 
@@ -2962,6 +3071,7 @@
       '<section aria-label="사진으로 훑기"><div class="mem-section-head"><h3>사진으로 훑기</h3><span class="msh-sub">' + reel.length + '장</span><span class="msh-line"></span></div>' + reelHtml + "</section>" +
       "</div>";
     bindMemoryScroll();
+    hydrateR2Photos(cont);
   }
   /* ============================================================
      v1.1.5 — 추억 탭 날짜(월·일) 선택 팝업 (연도 무관 · 기록 있는 날 힌트)
@@ -3441,34 +3551,91 @@
       return { ok: false, error: cloud.r2Error };
     });
   }
-  /* 사진을 R2로 올릴 수 있으면 올린다(로그인 + Worker URL 설정 + Firebase ID 토큰). 실패해도 로컬 원본은 그대로 둔다. */
+  /* 사진을 R2로 올릴 수 있으면 올린다(로그인 + Worker URL 설정 + Firebase ID 토큰). 실패해도 로컬 원본은 그대로 둔다.
+     v1.1.6 — 업로드 원본은 반드시 1600px 본문용(fullSrc) 우선, 없을 때만 400px src 폴백.
+     실제로 업로드가 실행됐을 때만 성공/실패 토스트를 띄우고, 이미 올라간 사진(0장)·미설정·미로그인은 조용히 넘어간다. */
   function queueR2PhotoUpload(entry) {
     var r2 = window.DayLogR2;
     if (!r2 || !r2.isConfigured() || !cloud.user || !cloud.auth || !entry) return Promise.resolve({ ok: false, skipped: true });
     if (state.scope !== cloudRealScope()) return Promise.resolve({ ok: false, skipped: true });
-    var photos = (entry.photos || []).filter(function (p) { return p && typeof p === "object" && p.src && String(p.src).indexOf("data:") === 0 && !p.r2Key; });
-    if (!photos.length) return Promise.resolve({ ok: true, uploaded: 0 });
+    var isDataUrl = function (s) { return typeof s === "string" && s.indexOf("data:") === 0; };
+    var uploadSrcOf = function (p) { return isDataUrl(p.fullSrc) ? p.fullSrc : (isDataUrl(p.src) ? p.src : ""); };
+    var photos = [];
+    (entry.photos || []).forEach(function (p, pos) { if (p && typeof p === "object" && uploadSrcOf(p) && !p.r2Key) photos.push({ p: p, pos: pos }); });
+    if (!photos.length) return Promise.resolve({ ok: true, uploaded: 0, failed: 0 });
     var cu = cloud.auth.currentUser;
     var tokenP = cu && typeof cu.getIdToken === "function" ? cu.getIdToken() : null;
+    var failToast = function (n) { toast("R2 업로드 실패 (" + n + "건) · 기기에는 저장됨", { icon: "info", type: "warn" }); };
     return Promise.resolve(tokenP).then(function (idToken) {
-      if (!idToken) return { ok: false, skipped: true };
-      var uploaded = 0;
+      if (!idToken) return { ok: false, skipped: true, uploaded: 0, failed: 0 };
+      var uploaded = 0, failed = 0;
       var chain = Promise.resolve();
-      photos.forEach(function (p, idx) {
+      photos.forEach(function (item) {
+        var p = item.p, idx = item.pos;
         chain = chain.then(function () {
-          return fetch(p.src).then(function (r) { return r.blob(); }).then(function (blob) {
+          var uploadSrc = uploadSrcOf(p);
+          return fetch(uploadSrc).then(function (r) { return r.blob(); }).then(function (blob) {
+            if (!blob || !blob.size) throw new Error("empty-blob");
             var key = r2.keyForPhoto(cloud.user.uid, entry.id + "_" + idx, "1600");
             return r2.uploadBlob({ idToken: idToken, key: key, blob: blob, contentType: "image/webp" }).then(function (res) {
-              p.r2Key = res.key; uploaded++;
+              p.r2Key = res.key; p.r2UploadedAt = new Date().toISOString(); p.r2Bytes = blob.size; uploaded++;
             });
-          });
-        }).catch(function () { return null; });
+          }).catch(function () { failed++; return null; });
+        });
       });
       return chain.then(function () {
         if (uploaded) persistAll();
-        return { ok: uploaded > 0, uploaded: uploaded };
+        if (failed > 0) failToast(failed);
+        else if (uploaded > 0) toast("사진 " + uploaded + "장 R2 업로드 완료!", { icon: "cloud", type: "ok" });
+        return { ok: failed === 0 && uploaded > 0, uploaded: uploaded, failed: failed };
       });
-    }).catch(function () { return { ok: false, uploaded: 0 }; });
+    }).catch(function () {
+      failToast(photos.length);
+      return { ok: false, uploaded: 0, failed: photos.length };
+    });
+  }
+
+  /* ---------- v1.1.6: 사진 [고화질 저장] ----------
+     우선순위: r2Key → R2 1600px(presignGet 서명 GET URL → Blob) → 로컬 fullSrc(1600px) → src(400px).
+     기존 triggerDownload(blob URL + a[download])를 그대로 써서 Android WebView 브리지·PWA 모두 같은 경로로 받는다. */
+  function photoBlobFromSrc(src) {
+    return fetch(src).then(function (r) { return r.blob(); }).then(function (b) {
+      if (!b || !b.size) throw new Error("empty-blob");
+      return b;
+    });
+  }
+  function downloadEntryPhoto(entry, idx) {
+    var raw = (entry && entry.photos || [])[idx];
+    var info = photoSourceInfo(raw);
+    if (!info) { toast("저장할 사진을 찾지 못했어요", { icon: "info", type: "warn" }); return Promise.resolve(false); }
+    var fname = "daylog_" + (entry.date || today) + "_" + (idx + 1) + ".webp";
+    var r2 = window.DayLogR2;
+    var canR2 = !!(info.r2Key && r2 && r2.isConfigured() && r2.validKey(info.r2Key) && r2PhotoAvailable());
+    var fromR2 = canR2
+      ? r2IdToken().then(function (idToken) {
+          if (!idToken) throw new Error("no-token");
+          return r2.getBlobUrl({ idToken: idToken, key: info.r2Key, asBlob: true });
+        }).then(function (res) {
+          if (!res || !res.blob || !res.blob.size) throw new Error("empty-blob");
+          return { blob: res.blob, from: "r2" };
+        })
+      : Promise.reject(new Error("r2-unavailable"));
+    return fromR2.catch(function () {
+      if (info.fullSrc && info.fullSrc.indexOf("data:") === 0) return photoBlobFromSrc(info.fullSrc).then(function (b) { return { blob: b, from: "full" }; });
+      throw new Error("no-full");
+    }).catch(function () {
+      var s = info.src || info.fullSrc;
+      if (!s) throw new Error("no-src");
+      return photoBlobFromSrc(s).then(function (b) { return { blob: b, from: "src" }; });
+    }).then(function (got) {
+      triggerDownload(got.blob, fname);
+      if (got.from === "src") toast("고화질 원본이 없어 400px 썸네일로 저장했어요 · " + fname, { icon: "image", type: "warn" });
+      else toast("고화질 저장 완료 · " + fname + " (1600px WebP)", { icon: "image", type: "ok" });
+      return true;
+    }).catch(function () {
+      toast("고화질 사진을 내려받지 못했어요 · 연결과 로그인을 확인해 주세요", { icon: "info", type: "warn" });
+      return false;
+    });
   }
   function weatherTodaySummaryHtml() {
     var w = weatherForDate(today);
@@ -3808,7 +3975,9 @@
     var total = entryPhotoCount(e);
     var hero;
     if (ph.length) {
-      hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + '"><img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '">' + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
+      /* v1.1.6 — 상세 히어로는 1600px fullSrc 우선. 로컬이 없고 r2Key만 있으면 R2에서 presignGet으로 불러온다. */
+      var heroRemote = !(ph[0].fullSrc || ph[0].src) && !!ph[0].r2Key;
+      hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + (heroRemote ? " is-r2" : "") + '">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt }) + (heroRemote ? r2NoteHtml() : "") + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
     } else {
       hero = '<div class="detail-hero no-photo"></div>';
     }
@@ -3820,8 +3989,19 @@
     (e.tags || []).forEach(function (t) { metaChips += '<span class="chip chip-accent">#' + esc(t) + "</span>"; });
     var paras = String(e.body || "").split(/\n{2,}/).map(function (p) { return p.trim(); }).filter(Boolean);
     var bodyHtml = paras.length ? paras.map(function (p) { return "<p>" + esc(p).replace(/\n/g, "<br>") + "</p>"; }).join("") : '<p style="color:var(--text-3)">내용이 없어요.</p>';
-    var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x) { return '<figure style="margin:0;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--surface-2)"><img src="' + esc(x.src) + '" alt="' + esc(x.alt) + '" style="width:100%;height:100%;object-fit:cover">' + (x.isAiIllustration ? '<figcaption class="ai-badge ai-badge-gallery">AI 삽화</figcaption>' : "") + '</figure>'; }).join("") + "</div>" : "";
+    var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x) {
+      var xRemote = !(x.fullSrc || x.src) && !!x.r2Key;
+      return '<figure style="margin:0;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--surface-2)">' + photoImgHtml(x, { hi: true, alt: x.alt, style: "width:100%;height:100%;object-fit:cover" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<figcaption class="ai-badge ai-badge-gallery">AI 삽화</figcaption>' : "") + '</figure>';
+    }).join("") + "</div>" : "";
     var rawPhotos = e.photos || [];
+    /* v1.1.6 — 사진마다 [고화질 저장] 버튼: R2 1600px(presignGet) → 로컬 fullSrc → src 순 폴백 */
+    var saveBtns = [];
+    rawPhotos.forEach(function (p, i) { if (photoSourceInfo(p)) saveBtns.push({ idx: i }); });
+    var photoSaveBar = saveBtns.length
+      ? '<div class="photo-save-bar" id="detailPhotoBar"><span class="psb-label">' + icon("image") + "사진 저장</span>" + saveBtns.map(function (s) {
+          return '<button class="btn btn-outline btn-xs photo-save-btn" type="button" data-photo-save="' + s.idx + '">' + icon("download") + "고화질 저장" + (saveBtns.length > 1 ? " " + (s.idx + 1) : "") + "</button>";
+        }).join("") + "</div>"
+      : "";
     var aiPhotoCount = rawPhotos.filter(function (p) { return p && typeof p === "object" && p.isAiIllustration; }).length;
     var aiCreateRow = rawPhotos.length === 0
       ? '<div class="ai-illus-row" id="detailAiRow"><button class="ai-illus-btn" type="button" id="detailAiBtn"><span aria-hidden="true">🎨</span> AI 삽화 만들기</button><span class="ai-illus-hint">사진이 없는 글에만 보여요 · 만든 그림은 미리 보고 붙일 수 있어요</span></div>'
@@ -3857,7 +4037,7 @@
       '<h2 class="detail-title">' + esc(e.title || "(제목 없음)") + "</h2>" +
       (metaChips ? '<div class="detail-meta">' + metaChips + "</div>" : "") +
       '<div class="detail-text">' + bodyHtml + "</div>" +
-      aiCreateRow + gallery + aiRemoveRow + refNote + memLink +
+      aiCreateRow + gallery + photoSaveBar + aiRemoveRow + refNote + memLink +
       '<div class="detail-info">' +
       '<div class="detail-info-row"><span class="di-l">' + icon("pencil") + '출처</span><span class="di-v">' + srcLabel + "</span></div>" +
       '<div class="detail-info-row"><span class="di-l">' + icon("timer") + '마지막 수정</span><span class="di-v">' + esc(fmtStamp(e.updatedAt || e.createdAt)) + "</span></div>" +
@@ -3865,6 +4045,7 @@
       "</div>" + revBox +
       "</div></div>" +
       '<div class="detail-actions-bottom"><button class="btn btn-outline" type="button" id="detailEditBtn2">' + icon("pencil") + '수정</button><button class="btn btn-danger" type="button" id="detailDeleteBtn2">' + icon("trash") + "삭제</button></div>";
+    hydrateR2Photos(sheet);
   }
   function deleteEntryFlow(id, opts) {
     opts = opts || {};
@@ -3939,7 +4120,7 @@
       ed.tags = (e.tags || []).slice();
       ed.photos = (e.photos || []).map(function (p) {
         if (typeof p === "string") { var m = PHOTOS[p]; return m ? { src: m.src, alt: m.alt, badge: "", orig: p, local: true } : null; }
-        return p && p.src ? Object.assign({}, p, { local: true }) : null;
+        return (p && (p.src || p.fullSrc || p.r2Key)) ? Object.assign({}, p, { local: true }) : null;
       }).filter(Boolean);
       ed.refCount = e.photoRefs || 0;
       /* v1.1.1 — 이탈 시 변경 여부 비교용 원본 스냅샷 */
@@ -3953,7 +4134,7 @@
         ed.tags = dr.tags || [];
         ed.time = dr.time || ed.time;
         if (dr.date && opts.date == null) ed.date = dr.date;
-        ed.photos = (dr.photos || []).filter(function (p) { return p && p.src; });
+        ed.photos = (dr.photos || []).filter(function (p) { return p && (p.src || p.fullSrc || p.r2Key); });
         ed.draftRestored = true;
       }
     }
@@ -4089,11 +4270,21 @@
   function saveDraftNow() {
     if (!state.editor) return;
     var ed = state.editor;
+    var draftPhotos = ed.photos.slice(0, 3);
     state.draft = {
       savedAt: new Date().toISOString(),
-      content: { date: ed.date, time: ed.time, title: ed.title, body: ed.body, location: ed.location, weather: ed.weather ? weatherSnapshot(ed.weather) : null, wxManual: !!ed.wxManual, tags: ed.tags.slice(), photos: ed.photos.slice(0, 3) }
+      content: { date: ed.date, time: ed.time, title: ed.title, body: ed.body, location: ed.location, weather: ed.weather ? weatherSnapshot(ed.weather) : null, wxManual: !!ed.wxManual, tags: ed.tags.slice(), photos: draftPhotos }
     };
-    writeJSON(KEYS.draft, state.draft);
+    /* v1.1.6 — 1600px fullSrc(base64)까지 넣으면 localStorage(5MB)를 넘을 수 있으므로,
+       넘칠 때만 fullSrc를 뺌 400px src만으로 초안을 안전하게 보관한다. */
+    try { localStorage.setItem(KEYS.draft, JSON.stringify(state.draft)); }
+    catch (e1) {
+      state.draft.content.photos = draftPhotos.map(function (p) {
+        if (!p || typeof p !== "object" || p.orig) return p;
+        var c = Object.assign({}, p); delete c.fullSrc; return c;
+      });
+      try { localStorage.setItem(KEYS.draft, JSON.stringify(state.draft)); } catch (e2) {}
+    }
     autosaveDirty = false;
     var line = $("#autosaveLine"); var txt = $("#autosaveText");
     if (line && txt) { line.classList.remove("saving"); txt.textContent = "임시저장됨 · " + fmtClock(state.draft.savedAt); }
@@ -4144,7 +4335,7 @@
     var ed = state.editor; if (!ed) return;
     var wrap = $("#compPhotos"); if (!wrap) return;
     var items = ed.photos.map(function (p, i) {
-      return '<div class="cp-item"><div class="cp-img"><img src="' + esc(p.src) + '" alt="' + esc(p.alt || "사진") + '">' +
+      return '<div class="cp-item"><div class="cp-img">' + photoImgHtml(p, { alt: p.alt || "사진" }) +
         '<button class="cp-rm" type="button" data-rmphoto="' + i + '" aria-label="사진 빼기">' + icon("x") + "</button>" +
         (p.isAiIllustration ? '<span class="cp-badge ai">AI 삽화</span>' : (p.badge ? '<span class="cp-badge">' + esc(p.badge) + "</span>" : (p.orig ? '<span class="cp-badge">DayLog</span>' : ""))) + "</div>" +
         '<div class="cp-meta">' + (p.metaTitle ? "<b>" + esc(p.metaTitle) + "</b>" : '<b>WebP 2벌</b>') + (p.metaSub ? esc(p.metaSub) : "400 · 1600px") + "</div></div>";
@@ -4163,6 +4354,7 @@
     $$("[data-rmphoto]", wrap).forEach(function (b) {
       b.addEventListener("click", function () { var i = Number(b.getAttribute("data-rmphoto")); state.editor.photos.splice(i, 1); renderCompPhotos(); markDirty(); });
     });
+    hydrateR2Photos(wrap);
   }
   function renderCompTags() {
     var ed = state.editor; if (!ed) return;
@@ -4211,13 +4403,16 @@
         var out = { b400: null, b1600: null };
         var done = function () {
           if (!out.b400 || !out.b1600) return;
-          var r400 = new FileReader();
-          r400.onload = function () {
+          /* v1.1.6 — 400px 썸네일(src)과 1600px 본문용(fullSrc)을 둘 다 data URL로 보관한다.
+             이전에는 r400만 읽고 r1600(b1600)을 버려서 R2에 400px 썸네일이 올라갔다. */
+          var got = { src400: "", src1600: "", n: 0 };
+          var finish = function () {
+            if (got.n < 2) return;
             var kb400 = Math.max(1, Math.round(out.b400.size / 1024));
             var kb1600 = Math.max(1, Math.round(out.b1600.size / 1024));
             var exifTxt = exifDate ? ("EXIF " + exifDate) : "EXIF 날짜 없음";
             ed.photos.push({
-              src: r400.result, alt: file.name || "내 사진", badge: "WebP 2벌",
+              src: got.src400, fullSrc: got.src1600 || got.src400, alt: file.name || "내 사진", badge: "WebP 2벌",
               metaTitle: "400px · " + kb400 + "KB / 1600px · " + kb1600 + "KB",
               metaSub: exifTxt + " · " + (w0 + "×" + h0) + " → WebP",
               w400: out.b400.size, w1600: out.b1600.size
@@ -4225,7 +4420,13 @@
             renderCompPhotos(); markDirty();
             toast("사진을 추가했어요 · WebP 400px(" + kb400 + "KB) / 1600px(" + kb1600 + "KB) 2벌 생성", { icon: "image" });
           };
+          var r400 = new FileReader(), r1600 = new FileReader();
+          r400.onload = function () { got.src400 = r400.result || ""; got.n++; finish(); };
+          r1600.onload = function () { got.src1600 = r1600.result || ""; got.n++; finish(); };
+          r400.onerror = function () { got.src400 = ""; got.n++; finish(); };
+          r1600.onerror = function () { got.src1600 = ""; got.n++; finish(); };
           r400.readAsDataURL(out.b400);
+          r1600.readAsDataURL(out.b1600);
         };
         c400.toBlob(function (b) { out.b400 = b || new Blob([]); done(); }, "image/webp", 0.82);
         c1600.toBlob(function (b) { out.b1600 = b || new Blob([]); done(); }, "image/webp", 0.82);
@@ -4357,8 +4558,14 @@
   function composerPhotosOut(ed) {
     return ed.photos.map(function (p) {
       if (p.orig) return p.orig;
-      if (!p.src) return null;
-      var o = { src: p.src, alt: p.alt || "사진", badge: p.badge || "", metaTitle: p.metaTitle || "", metaSub: p.metaSub || "" };
+      if (!p.src && !p.fullSrc && !p.r2Key) return null;
+      var o = { src: p.src || "", alt: p.alt || "사진", badge: p.badge || "", metaTitle: p.metaTitle || "", metaSub: p.metaSub || "" };
+      /* v1.1.6 — 1600px 본문용(data URL)은 로컬(IndexedDB)에만 보관하고 R2 업로드 원본으로 쓴다.
+         Firestore 직렬화(cloudPhotos)에는 절대 포함되지 않는다(1MB 문서 한도 보호). */
+      if (p.fullSrc) o.fullSrc = p.fullSrc;
+      if (p.r2Key) o.r2Key = p.r2Key;
+      if (p.w400 != null) o.w400 = p.w400;
+      if (p.w1600 != null) o.w1600 = p.w1600;
       if (p.isAiIllustration) {
         o.isAiIllustration = true;
         if (p.aiStyle) o.aiStyle = p.aiStyle;
@@ -4366,8 +4573,6 @@
         if (p.aiMood) o.aiMood = p.aiMood;
         if (p.aiModel) o.aiModel = p.aiModel;
         if (p.aiGeneratedAt) o.aiGeneratedAt = p.aiGeneratedAt;
-        if (p.w400 != null) o.w400 = p.w400;
-        if (p.w1600 != null) o.w1600 = p.w1600;
       }
       return o;
     }).filter(Boolean);
@@ -4398,6 +4603,14 @@
     if (JSON.stringify(weatherSnapshot(ed.weather) || null) !== o.weather) return true;
     return false;
   }
+  /* v1.1.6 — 이전 버전(revs) 스냅샷에는 1600px fullSrc(base64)를 복제하지 않는다(IndexedDB·메모리 절약).
+     src(400px)·r2Key·메타는 그대로 남아 되돌리기 뒤에도 썸네일·R2 연결이 유지된다. */
+  function revPhotos(photos) {
+    return (photos || []).map(function (p) {
+      if (!p || typeof p !== "object") return deepCopy(p);
+      var c = deepCopy(p); delete c.fullSrc; return c;
+    });
+  }
   function commitNewEntryFromEditor(ed) {
     var nowIso = new Date().toISOString();
     var entry = {
@@ -4417,7 +4630,7 @@
     if (!e) return null;
     var nowIso = new Date().toISOString();
     /* 직전 원본을 리비전 스냅샷으로 먼저 안전하게 보관 (최대 20건) */
-    var snapshot = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
+    var snapshot = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(e.photos || []), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
     state.revs[e.id] = (state.revs[e.id] || []).concat([snapshot]).slice(-MAX_REVISIONS);
     e.title = String(ed.title || "").trim() || "(제목 없음)"; e.body = String(ed.body || "").trim();
     e.date = ed.date; e.time = ed.time; e.location = String(ed.location || "").trim();
@@ -4740,12 +4953,20 @@
           var done = function () {
             pending--; if (pending > 0) return;
             if (!out.b400 || !out.b1600) { reject(new Error("webp")); return; }
-            var fr = new FileReader();
-            fr.onload = function () {
-              resolve({ src400: fr.result, b400: out.b400.size, b1600: out.b1600.size, kb400: Math.max(1, Math.round(out.b400.size / 1024)), kb1600: Math.max(1, Math.round(out.b1600.size / 1024)), w: w0, h: h0 });
+            /* v1.1.6 — AI 삽화도 400px(src)와 1600px(fullSrc)을 둘 다 data URL로 보관해 R2에 1600px이 올라가게 한다. */
+            var got = { src400: null, src1600: null, n: 0 };
+            var finish = function () {
+              if (got.n < 2) return;
+              if (!got.src400) { reject(new Error("read")); return; }
+              resolve({ src400: got.src400, src1600: got.src1600 || got.src400, b400: out.b400.size, b1600: out.b1600.size, kb400: Math.max(1, Math.round(out.b400.size / 1024)), kb1600: Math.max(1, Math.round(out.b1600.size / 1024)), w: w0, h: h0 });
             };
-            fr.onerror = function () { reject(new Error("read")); };
-            fr.readAsDataURL(out.b400);
+            var fr400 = new FileReader(), fr1600 = new FileReader();
+            fr400.onload = function () { got.src400 = fr400.result || ""; got.n++; finish(); };
+            fr1600.onload = function () { got.src1600 = fr1600.result || ""; got.n++; finish(); };
+            fr400.onerror = function () { got.n++; finish(); };
+            fr1600.onerror = function () { got.n++; finish(); };
+            fr400.readAsDataURL(out.b400);
+            fr1600.readAsDataURL(out.b1600);
           };
           c400.toBlob(function (b) { out.b400 = b; done(); }, "image/webp", 0.82);
           c1600.toBlob(function (b) { out.b1600 = b; done(); }, "image/webp", 0.82);
@@ -4758,7 +4979,7 @@
   function aiIllustrationPhoto(pair, styleId, mood) {
     var st = aiStyleOf(styleId);
     return {
-      src: pair.src400, alt: "AI 삽화", badge: "AI 삽화",
+      src: pair.src400, fullSrc: pair.src1600 || pair.src400, alt: "AI 삽화", badge: "AI 삽화",
       metaTitle: "400px · " + pair.kb400 + "KB / 1600px · " + pair.kb1600 + "KB",
       metaSub: "AI 삽화 · " + st.label + (mood ? " · " + mood : "") + " · " + pair.w + "×" + pair.h + " → WebP",
       w400: pair.b400, w1600: pair.b1600,
@@ -4800,7 +5021,7 @@
         var e2 = target.entry;
         var nowIso = new Date().toISOString();
         /* 직전 원본을 리비전 스냅샷으로 먼저 보관(최대 20건) — 붙인 뒤에도 되돌리기·삭제 가능 */
-        var snap = { title: e2.title, body: e2.body, date: e2.date, time: e2.time, location: e2.location, weather: deepCopy(e2.weather || {}), tags: (e2.tags || []).slice(), photos: deepCopy(e2.photos || []), savedAt: e2.updatedAt || nowIso, rev: Number(e2.rev) || 1 };
+        var snap = { title: e2.title, body: e2.body, date: e2.date, time: e2.time, location: e2.location, weather: deepCopy(e2.weather || {}), tags: (e2.tags || []).slice(), photos: revPhotos(e2.photos || []), savedAt: e2.updatedAt || nowIso, rev: Number(e2.rev) || 1 };
         state.revs[e2.id] = (state.revs[e2.id] || []).concat([snap]).slice(-MAX_REVISIONS);
         e2.photos = (e2.photos || []).concat([photo]);
         e2.rev = (Number(e2.rev) || 1) + 1;
@@ -4826,7 +5047,7 @@
     for (var i = 0; i < before.length; i++) { if (before[i] && typeof before[i] === "object" && before[i].isAiIllustration) { idx = i; break; } }
     if (idx < 0) return;
     var nowIso = new Date().toISOString();
-    var snap = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(before), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
+    var snap = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(before), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
     state.revs[e.id] = (state.revs[e.id] || []).concat([snap]).slice(-MAX_REVISIONS);
     e.photos = before.slice(0, idx).concat(before.slice(idx + 1));
     e.rev = (Number(e.rev) || 1) + 1;
@@ -4960,8 +5181,8 @@
     if (ph.length) {
       var rest = ph.slice(1, 5);
       photoHtml = '<div class="pdf-photos' + (rest.length ? " multi" : "") + '">' +
-        '<figure class="pdf-photo main"><img src="' + esc(ph[0].src) + '" alt="' + esc(ph[0].alt) + '"></figure>' +
-        rest.map(function (x) { return '<figure class="pdf-photo"><img src="' + esc(x.src) + '" alt="' + esc(x.alt) + '"></figure>'; }).join("") +
+        '<figure class="pdf-photo main">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt }) + '</figure>' +
+        rest.map(function (x) { return '<figure class="pdf-photo">' + photoImgHtml(x, { hi: true, alt: x.alt }) + '</figure>'; }).join("") +
         "</div>";
     }
     var refNote = e.photoRefs ? '<div class="pdf-refnote">Day One 사진 참조 ' + e.photoRefs + "개</div>" : "";
@@ -5637,6 +5858,12 @@
     // 상세 시트
     $("#detailRoot").addEventListener("click", function (ev) {
       if (ev.target.closest(".modal-backdrop") || ev.target.closest("#detailCloseBtn")) { closeDetail(); return; }
+      var pSave = ev.target.closest("[data-photo-save]");
+      if (pSave) {
+        var eSave = state.entries.find(function (x) { return x.id === state.detailId; });
+        if (eSave) downloadEntryPhoto(eSave, Number(pSave.getAttribute("data-photo-save")));
+        return;
+      }
       if (ev.target.closest("#detailMemoriesBtn")) {
         openMemoriesForDate(ev.target.closest("#detailMemoriesBtn").getAttribute("data-mem-date"));
         return;
@@ -5660,7 +5887,7 @@
         var last = revs[revs.length - 1];
         confirmDialog({ title: "이전 버전으로 되돌릴까요?", body: "지금 내용은 이전 버전 목록에 남아 있어요. " + fmtStamp(last.savedAt) + " 저장본으로 돌아가요.", confirmText: "되돌리기", cancelText: "취소", icon: "history", iconClass: "accent" }).then(function (ok) {
           if (!ok) return;
-          var cur = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []), savedAt: e.updatedAt || new Date().toISOString() };
+          var cur = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(e.photos || []), savedAt: e.updatedAt || new Date().toISOString() };
           state.revs[e.id] = revs.slice(0, -1).concat([cur]).slice(-MAX_REVISIONS);
           e.title = last.title; e.body = last.body; e.date = last.date; e.time = last.time; e.location = last.location; e.weather = last.weather; e.tags = last.tags; e.photos = last.photos;
           e.rev = (Number(e.rev) || 1) + 1;
