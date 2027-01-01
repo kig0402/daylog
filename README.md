@@ -1,9 +1,9 @@
-# 📓 데이로그 (DayLog) v1.2.2 — 모바일 캘린더 한 페이지 고정(100dvh) · 미리보기 내부 스크롤 · + FAB 가림 0px
+# 📓 데이로그 (DayLog) v1.2.3 — 작성창 상단 슬림화(날짜·시간·날씨 한 줄) · 앱 헤더 전 탭 고정 · 4탭 100dvh 내부 스크롤 · 자동 연결 토스트 제거
 
 > Day One의 차분한 저널 감성을 바탕에 두고 **‘과거의 오늘’**·**사진이 꽉 찬 캘린더**·**기상청 날씨 스냅샷**·**3패널 스와이프 캘린더**·**전체 일기 PDF 내보내기**·**지문 잠금**·**Cloudflare R2 사진 보관**·**Day One JSON 이사 마법사**를 담은 정적 PWA입니다.
 > 빌드 도구 없이 정적 HTML/CSS/JS로 동작하며, 오프라인에서도 100% 열립니다.
 
-- **버전/상태**: **v1.2.2** (asset **v1.2.2**) — v1.2.2(모바일 캘린더 한 페이지 고정 · 미리보기 내부 스크롤 · + FAB 가림 0px) + v1.2.1(키보드 여백 황금 비율 · 지문 두 번 인식 수정 · 캘린더 인라인 미리보기 · 설정 톤 정리 · 앱 최신 버전 새로고침) + v1.2.0(긴 글 작성 키보드 커서 여유공간·설명 문구 정리) + v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130%·5% 단위 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)** + **실기기 터치 쓸어내려 닫기/엣지 스와이프 보강 · 잠금 화면 자동 지문인식 · 서비스워커 Network-First 자동 갱신** + **캘린더 날짜 테두리 잘림 수정 · 년월 터치 날짜 이동 팝업 · 캘린더 탭 재터치 오늘 복귀 · 추억 날짜(월·일) 선택 · Android 시스템 뒤로가기 통합 가드 · 캘린더 셀 날씨 제거 · 캘린더 좌우 스와이프 최적화(touch·rAF·transitionend·패널 재사용)** + **R2 1600px 본문용 업로드·완료/실패 토스트 · r2Key 사진 presignGet 자동 로드 · 사진 [고화질 저장]** + **휴지통 영구 삭제·모두 비우기·30일 만료 자동 정리 시 R2 사진도 Worker `/object/delete`로 함께 완전 삭제(공유 키 보존 · 휴지통 보관 중에는 삭제 안 함)** + **실제 R2 사용량 표시(Worker v1.3.0 `GET /stats` · 실제 버킷 파일 수·바이트·10GB 대비 % · 30초 캐시 · [새로고침] · 미로그인/오프라인/실패 정직 표기)** + **일기 상세 모달 긴 주소 가로 넘침 수정(주소 칩 자연 줄바꿈 · 가로 넘침 0px)** + **지문 잠금 해제 성공 토스트 제거(성공 시 조용히 열림 · 실패/취소 안내 유지)** + **긴 글 작성 키보드 커서 여유공간(visualViewport 키보드 감지 · 모달을 키보드 위 가시 영역에 맞춤 · 하단 여백 max(160px,35vh) · 커서 키보드 상단 130px 안전 여백 · 손으로 올려 둔 위치 유지 · autoGrow scrollTop 복원)** + **설정·목록 설명 문구 정리(계정 기술정보 박스·잠금/날씨/AI/R2 안내 문단·매월 자동 백업 버튼 아래 설명·목록 하단 요약 3블록 삭제, 기능·버튼·스위치·입력칸 유지)**
+- **버전/상태**: **v1.2.3** (asset **v1.2.3**) — v1.2.3(작성/수정 모달 상단 슬림화 — 날짜·시간·날씨 한 줄 메타 · 사진/AI 하단 슬림 액션 바 · 샘플 사진/긴 안내문 제거 · 앱 상단 ‘데이로그’ 헤더 전 탭 fixed 고정 · 목록·추억·설정·백업 100dvh 고정 헤더 + 내부 스크롤 · 과거의 오늘 배너 슬림 · 초기 자동 연결 성공 토스트 제거) + v1.2.2(모바일 캘린더 한 페이지 고정 · 미리보기 내부 스크롤 · + FAB 가림 0px) + v1.2.1(키보드 여백 황금 비율 · 지문 두 번 인식 수정 · 캘린더 인라인 미리보기 · 설정 톤 정리 · 앱 최신 버전 새로고침) + v1.2.0(긴 글 작성 키보드 커서 여유공간·설명 문구 정리) + v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130%·5% 단위 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)** + **실기기 터치 쓸어내려 닫기/엣지 스와이프 보강 · 잠금 화면 자동 지문인식 · 서비스워커 Network-First 자동 갱신** + **캘린더 날짜 테두리 잘림 수정 · 년월 터치 날짜 이동 팝업 · 캘린더 탭 재터치 오늘 복귀 · 추억 날짜(월·일) 선택 · Android 시스템 뒤로가기 통합 가드 · 캘린더 셀 날씨 제거 · 캘린더 좌우 스와이프 최적화(touch·rAF·transitionend·패널 재사용)** + **R2 1600px 본문용 업로드·완료/실패 토스트 · r2Key 사진 presignGet 자동 로드 · 사진 [고화질 저장]** + **휴지통 영구 삭제·모두 비우기·30일 만료 자동 정리 시 R2 사진도 Worker `/object/delete`로 함께 완전 삭제(공유 키 보존 · 휴지통 보관 중에는 삭제 안 함)** + **실제 R2 사용량 표시(Worker v1.3.0 `GET /stats` · 실제 버킷 파일 수·바이트·10GB 대비 % · 30초 캐시 · [새로고침] · 미로그인/오프라인/실패 정직 표기)** + **일기 상세 모달 긴 주소 가로 넘침 수정(주소 칩 자연 줄바꿈 · 가로 넘침 0px)** + **지문 잠금 해제 성공 토스트 제거(성공 시 조용히 열림 · 실패/취소 안내 유지)** + **긴 글 작성 키보드 커서 여유공간(visualViewport 키보드 감지 · 모달을 키보드 위 가시 영역에 맞춤 · 하단 여백 max(160px,35vh) · 커서 키보드 상단 130px 안전 여백 · 손으로 올려 둔 위치 유지 · autoGrow scrollTop 복원)** + **설정·목록 설명 문구 정리(계정 기술정보 박스·잠금/날씨/AI/R2 안내 문단·매월 자동 백업 버튼 아래 설명·목록 하단 요약 3블록 삭제, 기능·버튼·스위치·입력칸 유지)**
 - **공개 배포**: https://kig0402.github.io/daylog/ · 저장소: https://github.com/kig0402/daylog (GitHub Pages · `main` 루트 · HTTPS)
 - **실행**: `python3 -m http.server 8080` 후 `http://localhost:8080/` (또는 아무 정적 서버)
 - **v1.0.1 기능 100% 유지**: 기상청 날씨·일기별 스냅샷, 3패널 캘린더 스와이프, PDF 인쇄 미리보기(`window.print()` → PDF 저장), 휴지통 30일, 잠금 화면, Day One JSON 이사 마법사, JSON/ZIP/Markdown 내보내기
@@ -29,7 +29,7 @@ daylog/
 ├── assets/p01.jpg ~ p19.jpg    # 오프라인 포스트카드 사진 19장
 ├── icon.svg · icon-192.png · icon-512.png
 ├── manifest.webmanifest        # PWA 매니페스트
-├── sw.js                       # 서비스워커 (daylog-v1.2.2, 앱 셸 30개 캐시 · HTML/JS/CSS는 Network-First · 이미지만 Cache-First)
+├── sw.js                       # 서비스워커 (daylog-v1.2.3, 앱 셸 30개 캐시 · HTML/JS/CSS는 Network-First · 이미지만 Cache-First)
 ├── README.md                   # 이 문서
 └── tools/                      # 로컬 검증 전용 (.gitignore로 저장소 제외)
     ├── harness.mjs             # 로컬 서버 + Playwright 오프라인 컨텍스트 하네스
@@ -50,6 +50,7 @@ daylog/
     ├── verify-v120-settings.mjs # v1.2.0(asset) 20체크 (설정·목록 설명 문구 7곳 삭제 — 로그인/APK·웹 샘플·목록 사이드 · 유지 컨트롤 동작 · pageerror 0 · 넘침 0px)
     ├── verify-v121.mjs         # v1.2.1(asset) 57체크 (키보드 84px 황금 비율·실기기 조건 재현·지문 두 번 인식 가드·캘린더 인라인 미리보기·설정 톤 정리·앱 최신 버전 새로고침)
     ├── verify-v122.mjs         # v1.2.2(asset) 43체크 (모바일 캘린더 100dvh 한 페이지 고정·6주/5주 달력·1편 미리보기 무스크롤·3편 내부 스크롤·+ FAB 가림 0px·스와이프·130%·PC 회귀)
+    ├── verify-v123.mjs         # v1.2.3(asset) 136체크 (작성창 상단 한 줄 메타·하단 슬림 사진/AI 바·제목 200px+ 상승·사진/AI 동작·키보드 298px·4탭 고정 헤더+내부 스크롤·자동 연결 토스트 0건·PC 회귀)
     ├── test-worker.mjs         # Cloudflare Worker 단위 테스트 17체크 (v1.3.0 · SigV4 독립 대조 포함)
     ├── test-worker-stats.mjs   # Worker GET /stats 단위 테스트 20체크 (v1.3.0 · ListObjectsV2 페이지네이션·SigV4 독립 대조·읽기 전용)
     ├── test-worker-delete.mjs  # Worker POST /object/delete 단위 테스트 19체크 (401/403/400·서버-사이드 SigV4 DELETE 서명 대조·204/404/502)
@@ -121,6 +122,23 @@ daylog/
 - **R2 삭제는 Worker가 서버-사이드 SigV4 DELETE** — `r2-client.deleteObject({ idToken, key })` → `POST /object/delete`(Bearer Firebase ID 토큰). Worker가 본인 uid 폴더 키인지 검사한 뒤 `DELETE https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com/<bucket>/<key>`를 `x-amz-content-sha256`(빈 본문 해시)·`x-amz-date`·`Authorization: AWS4-HMAC-SHA256`으로 서명해 보냅니다. **브라우저에 R2 키가 전혀 노출되지 않고, R2 버킷 CORS에 DELETE를 추가할 필요도 없습니다.** R2 `204`/`404`(이미 없음) → `200 { ok:true, key, deleted }`, 그 외 → `502 r2-delete-failed`.
 - **토스트**: 삭제된 R2 사진이 있으면 `"R2 사진 N장도 함께 완전 삭제했어요"`(cloud/ok), 일부·전체 실패 시 `"R2 사진 M장은 삭제하지 못했어요 · 연결/로그인을 확인해 주세요"`(info/warn). R2 미설정·미로그인은 조용히 건너뛰고 로컬/Firestore 삭제는 정상 진행합니다(사진은 R2에 남아 유실 없음).
 - **Worker v1.2.0**: `POST /object/delete` 추가 — 기존 `/presign/*`와 동일하게 Origin 검사(허용 밖 403)·RS256 ID 토큰 검증(무토큰 401)·`ALLOWED_UIDS` 검사·키 형식(`^daylog/<uid>/photos/[A-Za-z0-9._-]{1,160}$`)·`..` 차단·uid 소유권 검사(타 uid 403 `key-uid-mismatch`). `/health`의 `version`이 `1.2.0`. 기존 `/health`·`/presign/put`·`/presign/get` 동작·바인딩은 그대로입니다.
+
+## 1.16 v1.2.3 (asset) 핵심 — 작성창 상단 슬림화(날짜·시간·날씨 한 줄) · 앱 헤더 전 탭 고정 · 4탭 100dvh 내부 스크롤 · 자동 연결 토스트 제거
+
+- **웹 전용 수정** (`android/`·`.github/`·`cloudflare-worker/`·실제 Firebase 데이터 무변경 — APK 재설치 불필요). 에셋 쿼리 `?v=1.2.3`, SW 캐시 `daylog-v1.2.3`, `APP_VERSION = 1.2.3`. PC(≥900px) 레이아웃·흐름은 그대로.
+- **① 작성/수정 모달 상단 슬림화**:
+  - **날짜 · 시간 · 날씨가 딱 한 줄**(`.comp-meta-row` · `.cm-chip`, 높이 32px): `[2027.01.01] [오전 12:39] [☀️ -3° 맑음]`. `flex-wrap: nowrap; min-width: 0` + `min(--font-scale, 1.15)` 콤팩트 폰트로 **360×780 · 390×844 · 100/115/130% 모두 줄바꿈 0**. 날짜·시간은 칩 전체를 덮는 투명 `input[type=date|time]`으로 바꿔 중복 달력·시계 아이콘을 없앴고(탭 한 번에 기존 선택기 · 데스크톱은 `showPicker()` 보완), 표시는 `2027.01.01` · `오후 05:43` 형식. **날씨 배지는 그대로 탭 → 아이콘·상태·기온 보정 패널**(기존 동작·`data-source` 100% 유지).
+  - 상단 사진/AI 블록을 완전히 제거해 **제목 바로 아래에서 본문이 시작** — 제목 시작 Y 가 v1.2.2 대비 **244~320px 상승**(390×844: 325→81px · 360×780: 375→81px).
+  - 사진·AI 삽화는 **하단(위치·태그 아래) 슬림 1줄 액션 바**(v1.2.1 키보드 황금 비율을 위해 `위치` 칸은 본문 바로 아래 그대로 유지): `[사진 추가]`(항상) · `[AI 삽화]`(사진 0장일 때만) — 긴 안내 문구와 `[샘플 사진]` 버튼 삭제. 파일 업로드(`#compPhotoFile`)·EXIF 추출·400/1600px WebP 2벌 압축·R2 업로드·썸네일 삭제 버튼·압축 배지는 그대로이며, 사진이 1장 이상이면 썸네일 그리드가 액션 바 아래에 표시됩니다.
+- **② 앱 상단 ‘데이로그’ 헤더 전 탭 고정**: `.topbar` 를 `position: sticky` → **`position: fixed; top: 0; left: 0; right: 0; z-index: 60`**(반투명+블러 배경 · 하단 1px 구분선 · `padding-top: env(safe-area-inset-top)`). `.main` 에 헤더 높이만큼 `padding-top` 을 확보해 첫 카드·제목이 헤더 밑에 가리지 않습니다(가림 0px).
+- **③ 4개 탭 모두 100dvh 고정 헤더 + 내부 스크롤(모바일 `<900px`)**:
+  - **목록**(`body.is-list-view`): 헤더 + **과거의 오늘 배너(슬림 2줄 ≈52px — 작은 아이콘 + `5년 전 오늘의 기록 · 4년의 기록` + › · 클릭 시 추억 이동 유지)** + 검색창 + 태그 칩까지 상단 고정, `#listContainer`(월 헤더·일기 카드)만 `overflow-y: auto; overscroll-behavior: contain`. 목록 탭 재터치 → 맨 위로 · ‘더 보기’는 스크롤 위치 유지.
+  - **추억**(`body.is-mem-view`): 헤더 + `과거의 오늘` 제목·날짜 선택(`.mem-head`) 고정, `#memContent` 만 내부 스크롤(날짜를 바꾸면 맨 위로).
+  - **설정·백업**(`body.is-backup-view`): 헤더 + `설정 · 백업` 제목(`.backup-hero`) 고정, `화면` 섹션부터 `#backupScroll` 내부 스크롤.
+  - **캘린더**(`body.is-cal-view`): v1.2.2 한 페이지 고정 그대로 — `.main { height: 100dvh; padding-top: calc(56px + safe-area) }` 로 바뀐 헤더 구조와도 정확히 맞물려 외부 세로 스크롤 0px 유지.
+  - 탭 전환은 `syncViewBodyClass()` 한곳에서 body 클래스 4종을 전환(첫 진입 목록 탭부터 적용).
+- **④ 초기 자동 연결 성공 토스트 제거**: 앱 시작·로그인 복원·Firestore 자동 연결 성공 시 뜨던 `"실제 내 일기장으로 연결했어요 · …"` 토스트를 조용히 처리합니다. **설정 › 백업의 [지금 동기화] 결과 토스트와 오류·실패 경고 토스트는 그대로**.
+- **검증**(`tools/verify-v123.mjs` · 오프라인 Playwright): **136 / 136 PASS** — 작성창 390×844·360×780 × 100/115/130% 메타 3요소 한 줄(높이 32px·행 넘침 0·최장 문구 `-12° 구름 많음` 말줄임 0)·샘플 사진 0·긴 안내 0·제목 244~320px 상승·하단 [사진 추가]/[AI 삽화] 동작(첨부→썸네일·AI 숨김→삭제→재노출→AI 미리보기 모달→붙이기)·키보드 298px(360×780·115%) 84px 여유·4탭 고정 헤더(스크롤 후 Δ0·window.scrollY 0·가로 넘침 0px)·캘린더 v1.2.2 회귀·자동 연결 토스트 0건/[지금 동기화] 토스트 유지·PC(1200×900) 회귀·pageerror 0.
 
 ## 1.15 v1.2.2 (asset) 핵심 — 모바일 캘린더 한 페이지 고정(100dvh) · 미리보기 내부 스크롤 · + FAB 가림 0px
 
@@ -287,6 +305,7 @@ window.onDayLogBiometricResult(ok: boolean, err?: string)
 | `tools/test-worker.mjs` | **17 / 17 PASS** | (v1.3.0) `/health` · 무토큰 401 · PUT/GET Presign(SigV4 **독립 계산 서명 일치**) · 5분 만료 상한 · uid 폴더 이탈 403 · 잘못된 키 400 · 만료/aud/iss/서명 변조 401 · JWK 캐시 · CORS · 환경변수 누락 500 · ALLOWED_UIDS · 404 |
 | `tools/test-worker-delete.mjs` (v1.2.0 신규) | **19 / 19 PASS** | D1 `/health` v1.3.0 · D2 무토큰 401 · D3 허용 밖 Origin 403 · D4 타 uid 403 · D5 잘못된 키/`..` 400 · D6~D9 본인 키 → **서버-사이드 SigV4 DELETE 서명 독립 계산 일치**·204 → deleted:true · D10 404 → deleted:false 멱등 · D11~D12 R2 500/예외 → 502 · D13 환경변수 누락 500 · D14 ALLOWED_UIDS · D15 만료/변조 401 · D16 OPTIONS 204 CORS · D17~D19 presign 회귀·404 |
 | `tools/test-worker-stats.mjs` (v1.3.0 신규) | **20 / 20 PASS** | S0 정적 v1.3.0·ListObjectsV2·20페이지 상한 / S1 OPTIONS 204 CORS / S2 무토큰 401·R2 0회 / S3 허용 밖 Origin 403 / S4 ALLOWED_UIDS 403·200 / S5 만료·변조 토큰 401 / S6~S9 단일 페이지 5개 519,904 bytes → `{count:5, bytes:519904, freeBytes:10737418240, freeGB:10, pct, truncated:false, checkedAt}` · GET `/daylog-photos?list-type=2&prefix=daylog/<uid>/photos/` · **SigV4 서명 독립 계산 일치** · 시크릿 미노출 / S10~S11 continuation-token 3페이지 합산·토큰 인코딩·2페이지 서명 일치 / S12 20페이지 상한 문서 `truncated:true` / S13 빈 버킷 0 / S14 POST /stats / S15 R2 500·예외 502·환경변수 누락 500 / S16 XML 파서 / S17~S19 기존 `/health`·`/presign/*`·`/object/delete` 회귀·404 |
+| `tools/verify-v123.mjs` (v1.2.3 asset 신규) | **136 / 136 PASS** | S1~S11 정적(버전 1.2.3·1줄 메타 마크업·샘플 사진/긴 안내 제거·사진 파이프라인 유지·자동 연결 토스트 제거·topbar fixed·4탭 100dvh 잠금·슬림 배너·v1.2.1/v1.2.2 유지·android/ 무변경) / C-390×844·360×780 × 100/115/130% 12체크(메타 한 줄·넘침 0·표시 텍스트·날씨 패널·날짜/시간 선택기·제목 244~320px 상승·하단 슬림 액션 바·최장 날씨 문구·사진 첨부/삭제·AI 숨김/재노출) / AI1~AI4 작성 모달 AI 삽화 미리보기·붙이기 / K1~K4 키보드 298px 모의(360×780·115%) / T-390×844·T-360×780 목록·추억·설정·백업·캘린더 고정 헤더 + 내부 스크롤(스크롤 후 Δ0·window.scrollY 0) + 탭 전환 / G1~G3 Firebase 목 자동 로그인 성공 토스트 0건·[지금 동기화] 결과 토스트 유지·경고 토스트 유지 / P1~P3 PC 회귀 / Z1 pageerror 0 |
 | `tools/verify-v122.mjs` (v1.2.2 asset 신규) | **43 / 43 PASS** | S1~S7 정적(버전·100dvh 잠금·flex 고정·내부 스크롤·셀 정사각·페이저 높이 동기화·android/ 무변경) / M-390×844·M-360×780 L1 목록 뷰 그대로 · T1 한 페이지 고정(scrollHeight == clientHeight·뷰 높이 = 화면-56-62) · T2 6주 달력 31칸 + 범례 + 미리보기 모두 탭바 위 · T3 셀 47.7·43.4px(≥40) · T4 1편 미리보기 무스크롤(썸네일 82×82·2줄 요약) · T5 FAB 가림 0px · T6 3편인 날 달력 고정 + 내부만 스크롤 · T7 5주 달력(2026-06) 페이저=그리드 높이·빈 줄 0px·1편 카드 완전히 보임 · T8 좌우 스와이프 · T9 오늘/재터치 · T10 년월 팝업 · T11 카드→상세 · T12 130% 가로 넘침 0px · T13 목록 복원 / PC1~PC2 1200×900 회귀 / Z1~Z2 pageerror 0·가로 넘침 0px |
 | `tools/offline-sw.mjs` | PASS | 서비스워커 `daylog-v1.1.9` 캐시(30개) → 네트워크 차단 후 새로고침 → 18편·썸네일 정상 |
 | 오류·넘침 | 0 | pageerror 0 · 콘솔 에러 0(외부 날씨 API·gstatic Firebase SDK는 오프라인 목에서 차단되어 생기는 브라우저 네트워크 로그만 하네스에서 제외) · 가로 넘침 0px(모바일/PC·신규 카드·3,032편 목록 포함) |

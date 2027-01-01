@@ -61,7 +61,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.2";
+  var APP_VERSION = "1.2.3";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -111,6 +111,15 @@
     var a = hhmm.split(":"), h = parseInt(a[0], 10), mi = a[1] || "00";
     var ap = h < 12 ? "오전" : "오후"; var h12 = h % 12; if (h12 === 0) h12 = 12;
     return ap + " " + h12 + ":" + mi;
+  }
+  /* v1.2.3 — 작성/수정 모달 상단 1줄 메타(날짜 · 시간 · 날씨) 표시용 콤팩트 포맷: 2027.01.01 · 오후 05:43 */
+  function fmtDateYmd(ds) { var p = parts(ds); return p.y + "." + pad2(p.m) + "." + pad2(p.d); }
+  function fmtTimePadded(hhmm) {
+    if (!hhmm) return "";
+    var a = String(hhmm).split(":"), h = parseInt(a[0], 10), mi = a[1] || "00";
+    if (isNaN(h)) return "";
+    var ap = h < 12 ? "오전" : "오후"; var h12 = h % 12; if (h12 === 0) h12 = 12;
+    return ap + " " + pad2(h12) + ":" + mi;
   }
   function nowTimeStr() { var d = new Date(); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); }
   function fmtStamp(iso) {
@@ -881,11 +890,8 @@
       cloud.lastPullAt = Date.now();
       refreshAccountUI();
       updateChrome();
-      if (res && res.ok) {
-        var msg = "실제 내 일기장으로 연결했어요 · 원격에서 " + ((res.added || 0) + (res.updated || 0)) + "편 반영";
-        if (res.remoteCount === 0) msg = "실제 내 일기장으로 연결했어요 · 아직 Firebase에 저장된 일기가 없어요";
-        toast(msg, { icon: "cloud", type: "ok", duration: 4200 });
-      }
+      /* v1.2.3 — 앱 시작·로그인 복원·Firestore 자동 연결 성공은 조용히 처리한다(성공 토스트 0건).
+         설정에서 [지금 동기화]를 직접 누른 결과 토스트와 오류·실패 경고는 그대로 둔다. */
       scheduleCloudPush();
     }).catch(function (e) {
       cloud.status = "error"; cloud.error = (e && e.message) || String(e); refreshAccountUI();
@@ -2248,6 +2254,15 @@
   /* ---------- 상단/하단 내비게이션 ---------- */
   /* v1.1.1 — 좌측 엣지 스와이프로 돌아갈 직전 탭 스택 */
   var tabHistory = [];
+  /* v1.2.3 — 탭별 body 클래스·FAB 상태를 한곳에서 동기화 (setView 와 초기 진입 공용) */
+  function syncViewBodyClass(name) {
+    if (!document.body) return;
+    document.body.classList.toggle("is-cal-view", name === "calendar");
+    document.body.classList.toggle("is-list-view", name === "list");
+    document.body.classList.toggle("is-mem-view", name === "memories");
+    document.body.classList.toggle("is-backup-view", name === "backup");
+    var fab = $("#fabNew"); if (fab) fab.classList.toggle("fab-off", name === "backup" || name === "calendar");
+  }
   function setView(name, opts) {
     if (["list", "calendar", "memories", "backup"].indexOf(name) < 0) return;
     opts = opts || {};
@@ -2260,11 +2275,13 @@
     state.view = name;
     $$(".view").forEach(function (v) { v.classList.toggle("active", v.dataset.view === name); });
     $$("[data-tab]").forEach(function (b) { b.classList.toggle("active", b.getAttribute("data-tab") === name); });
-    /* v1.2.2 — 모바일 캘린더 한 페이지 고정: body.is-cal-view 일 때만 문서를 100dvh 에 잠근다 */
-    if (document.body) document.body.classList.toggle("is-cal-view", name === "calendar");
-    /* v1.2.2 — 캘린더 뷰는 미리보기 헤더의 [+ 쓰기]가 작성 입구 → + FAB 를 숨겨 카드 글자를 가리지 않는다 */
-    var fab = $("#fabNew"); if (fab) fab.classList.toggle("fab-off", name === "backup" || name === "calendar");
+    /* v1.2.2/v1.2.3 — 4개 탭 모두 모바일 100dvh 고정 헤더 + 내부 스크롤: body 클래스로 탭별 잠금을 전환한다.
+       is-cal-view(캘린더) · is-list-view(목록) · is-mem-view(추억) · is-backup-view(설정·백업)
+       캘린더 뷰는 미리보기 헤더의 [+ 쓰기]가 작성 입구 → + FAB 를 숨겨 카드 글자를 가리지 않는다. */
+    syncViewBodyClass(name);
     renderView(name);
+    /* v1.2.3 — 목록 탭은 내부 스크롤 컨테이너(#listContainer) 기준으로 맨 위에서 시작 */
+    if (name === "list") { var lc = $("#listContainer"); if (lc) { try { lc.scrollTop = 0; } catch (e) {} } }
     window.scrollTo(0, 0);
   }
   function renderView(name) {
@@ -2309,16 +2326,17 @@
     var oldest = mem.length ? mem[mem.length - 1].ago : 0;
     var years = mem.map(function (y) { return y.year; }).join(" · ");
     if (!mem.length) {
-      el.innerHTML = '<span class="tb-badge">' + icon("memories") + '</span><span class="tb-text"><span class="tb-kicker"><i></i>과거의 오늘 · ' + p.m + "월 " + p.d + '일</span><span class="tb-title">오늘의 기록을 남겨보세요</span><span class="tb-sub">내년 오늘, 이 글이 추억이 돼요</span></span><span class="tb-chev">' + icon("chev-right") + "</span>";
+      el.innerHTML = '<span class="tb-badge">' + icon("memories") + '</span><span class="tb-text"><span class="tb-kicker"><i></i>과거의 오늘 · ' + p.m + "월 " + p.d + '일</span><span class="tb-line"><b class="tb-title">오늘의 기록을 남겨보세요</b><span class="tb-sub"> · 내년 오늘, 이 글이 추억이 돼요</span></span></span><span class="tb-chev">' + icon("chev-right") + "</span>";
       return;
     }
     var thumbs = photos.slice(0, 2).map(function (ph) { return photoImgHtml(ph, { alt: "" }); }).join("");
+    /* v1.2.3 — 글박스 슬림화: 한 줄에 ‘10년 전 오늘의 기록 · 9년의 기록’ (사진은 오른쪽 작은 썸네일로) */
+    var subTxt = mem.length + "년의 기록";
     el.innerHTML =
       '<span class="tb-badge">' + icon("memories") + "</span>" +
       '<span class="tb-text">' +
       '<span class="tb-kicker"><i></i>과거의 오늘 · ' + p.m + "월 " + p.d + "일</span>" +
-      '<span class="tb-title">' + oldest + "년 전 오늘의 기록</span>" +
-      '<span class="tb-sub">사진 ' + photos.length + "장 · " + mem.length + "년의 기록</span>" +
+      '<span class="tb-line"><b class="tb-title">' + oldest + "년 전 오늘의 기록</b><span class=\"tb-sub\"> · " + esc(subTxt) + "</span></span>" +
       "</span>" +
       '<span class="tb-thumbs">' + thumbs + "</span>" +
       '<span class="tb-chev">' + icon("chev-right") + "</span>";
@@ -2378,6 +2396,9 @@
   }
   function renderListContainer() {
     var cont = $("#listContainer");
+    /* v1.2.3 — 목록이 내부 스크롤(#listContainer)로 바뀌면서, 검색·필터·‘더 보기’ 재렌더 시 스크롤 위치를 유지한다.
+       (탭을 새로 열 때는 setView 가 0으로 되돌리고, 검색·태그 변경 핸들러는 따로 0으로 되돌린다) */
+    var prevTop = cont ? cont.scrollTop : 0;
     var all = filteredEntries();
     var limit = Math.max(LIST_PAGE_SIZE, state.listLimit || LIST_PAGE_SIZE);
     var list = all.slice(0, limit);
@@ -2410,7 +2431,10 @@
     var sideHtml = buildListSide();
     cont.innerHTML = '<div class="list-layout"><div class="list-main">' + groupsHtml + moreHtml + endnote + '</div><aside class="list-side">' + sideHtml + "</aside></div>";
     hydrateR2Photos(cont);
+    if (cont && prevTop > 0) { try { cont.scrollTop = prevTop; } catch (e) {} }
   }
+  /* v1.2.3 — 목록 탭 내부 스크롤 컨테이너(#listContainer)를 맨 위로 (검색·태그 필터 변경 시) */
+  function listScrollToTop() { var c = $("#listContainer"); if (c) { try { c.scrollTop = 0; } catch (e) {} } }
   function buildListSide() {
     return '<div class="card side-card side-card-cta"><button class="btn btn-soft btn-sm btn-block" type="button" data-goto-backup="1">백업 · 안전장치 보기</button></div>';
   }
@@ -3023,6 +3047,9 @@
   /* ============================================================
      3. 추억(과거의 오늘) 뷰
      ============================================================ */
+  var memLastRenderedDate = null;
+  /* v1.2.3 — 추억 탭 내부 스크롤(#memContent)을 맨 위로 (날짜를 바꿨을 때만) */
+  function memScrollToTop() { var c = $("#memContent"); if (c) { try { c.scrollTop = 0; } catch (e) {} } }
   function renderMemories() {
     var ds = state.memDate || today;
     var p = parts(ds);
@@ -3043,6 +3070,7 @@
     var label = $("#memDateLabel");
     label.innerHTML = p.m + "월 " + p.d + '일 <span class="date-today-chip' + (isToday ? "" : " ghost") + '">' + (isToday ? "오늘" : WEEK[dowIdx(ds)] + "요일") + "</span>";
     var cont = $("#memContent");
+    if (memLastRenderedDate !== ds) { memLastRenderedDate = ds; memScrollToTop(); }
     if (!mem.length) {
       cont.innerHTML = '<div class="mem-empty"><div class="me-ic">' + icon("memories") + "</div><h3>" + p.m + "월 " + p.d + "일의 과거 기록이 아직 없어요</h3>" +
         "<p>다른 날짜를 골라보거나, 오늘 기록을 남겨 내년의 추억을 만들어보세요.</p>" +
@@ -3643,10 +3671,12 @@
       '<div class="bf-btns"><button class="btn btn-soft btn-xs" type="button" id="appRefreshBtn" aria-label="앱 최신 버전 새로고침">' + icon("rotate") + "앱 최신 버전 새로고침</button>" +
       (isRealScope() ? "" : '<button class="btn btn-ghost btn-xs" type="button" id="resetSampleBtn">' + icon("rotate") + "샘플 데이터 초기화</button>") + '</div></div>';
 
+    /* v1.2.3 — 모바일 설정·백업 탭: ‘설정 · 백업’ 제목(.backup-hero)은 상단 고정, 그 아래 ‘화면’ 섹션부터
+       .backup-scroll 안에서만 내부 스크롤한다(PC ≥900px 는 일반 블록이라 그대로 페이지 스크롤). */
     cont.innerHTML =
       '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2><p>계정 · 잠금 · 백업 · 저장소 한곳에서</p></div><span class="bh-ver">v' + APP_VERSION + " · " + (isRealScope() ? "실제 일기장" : "샘플 모드") + '</span></div>' +
-      '<div class="backup-layout"><div class="backup-col">' + screenCard + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + aiCard + "</div>" +
-      '<div class="backup-col">' + r2Card + safetyCard + footer + "</div></div>";
+      '<div class="backup-scroll" id="backupScroll"><div class="backup-layout"><div class="backup-col">' + screenCard + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + aiCard + "</div>" +
+      '<div class="backup-col">' + r2Card + safetyCard + footer + "</div></div></div>";
 
     renderImportArea(true);
     ensureR2Stats(false); // v1.1.8 — 실제 R2 사용량 자동 조회(30초 캐시 · [새로고침] 즉시 재조회)
@@ -4796,15 +4826,12 @@
       '<button class="btn btn-primary" type="button" id="compSaveBtn">' + (isEdit ? "저장" : "저장") + "</button></div>" +
       '<div class="comp-scroll">' +
       (ed.draftRestored ? '<div class="detail-photo-note" style="margin:0 0 10px;background:var(--accent-soft)">' + icon("timer") + "<span>이전에 쓰던 임시저장 초안을 불러왔어요.</span></div>" : "") +
-      '<div class="comp-date-row">' +
-      '<label class="cd-date">' + icon("calendar") + '<input type="date" id="compDate" value="' + esc(ed.date) + '" aria-label="날짜"></label>' +
-      '<button type="button" class="comp-wx-badge" id="compWxBadge" aria-expanded="false" aria-controls="compWxEditor" title="탭해서 그날 날씨 보정"></button>' +
-      "</div>" +
-      '<div class="comp-date-row comp-time-row">' +
-      '<label class="cd-time">' + icon("timer") + '<input type="time" id="compTime" value="' + esc(ed.time) + '" aria-label="시간"></label>' +
+      '<div class="comp-meta-row" id="compMetaRow">' +
+      '<label class="cm-chip cd-date">' + icon("calendar") + '<span class="cm-txt" id="compDateText">' + esc(fmtDateYmd(ed.date)) + '</span><input type="date" id="compDate" value="' + esc(ed.date) + '" aria-label="날짜"></label>' +
+      '<label class="cm-chip cd-time">' + icon("timer") + '<span class="cm-txt" id="compTimeText">' + esc(fmtTimePadded(ed.time)) + '</span><input type="time" id="compTime" value="' + esc(ed.time) + '" aria-label="시간"></label>' +
+      '<button type="button" class="cm-chip comp-wx-badge" id="compWxBadge" aria-expanded="false" aria-controls="compWxEditor" title="탭해서 그날 날씨 보정"></button>' +
       "</div>" +
       '<div class="comp-wx-editor" id="compWxEditor" hidden></div>' +
-      '<div class="comp-photos" id="compPhotos"></div>' +
       '<div class="comp-divider"></div>' +
       '<input class="comp-title-input" id="compTitle" type="text" placeholder="제목" maxlength="80" value="' + esc(ed.title) + '" aria-label="제목">' +
       '<textarea id="compBody" placeholder="오늘은 어떤 하루였나요? 편하게 적어보세요." aria-label="본문">' + esc(ed.body) + "</textarea>" +
@@ -4814,6 +4841,7 @@
       "</div>" +
       '<div class="comp-tags"><div class="comp-tag-list" id="compTagList"></div>' +
       '<div class="comp-field">' + icon("hash") + '<label for="compTagInput">태그</label><input id="compTagInput" type="text" placeholder="태그 입력 후 Enter (예: 산책)" maxlength="20"></div></div>' +
+      '<div class="comp-photos" id="compPhotos"></div>' +
       '<div class="autosave-line" id="autosaveLine"><span class="as-dot"></span><span id="autosaveText">' + (isEdit ? "수정 중 · 저장하면 이전 버전이 자동 보관돼요" : "임시저장 준비됨 · 2초마다 자동 보관") + "</span></div>" +
       "</div>";
     renderCompPhotos();
@@ -4831,16 +4859,18 @@
         '<div class="cp-meta">' + (p.metaTitle ? "<b>" + esc(p.metaTitle) + "</b>" : '<b>WebP 2벌</b>') + (p.metaSub ? esc(p.metaSub) : "400 · 1600px") + "</div></div>";
     }).join("");
     var refNote = ed.refCount ? '<div class="cp-item"><div class="cp-img" style="display:grid;place-items:center;color:var(--text-3)">' + icon("image") + '</div><div class="cp-meta"><b>참조 ' + ed.refCount + "개</b>Day One</div></div>" : "";
-    /* v1.1.3(asset): 사진이 없는 글(photos.length === 0)에만 조용한 ‘AI 삽화 만들기’ 보조 버튼을 보여준다 */
-    var aiRow = ed.photos.length === 0
-      ? '<div class="ai-illus-inline" id="compAiRow"><button class="ai-illus-btn" type="button" id="compAiCreateBtn"><span aria-hidden="true">🎨</span> AI 삽화 만들기</button><span class="ai-illus-hint">사진이 없는 글에만 보여요 · 만든 그림은 미리 보고 붙일지 결정해요</span></div>'
+    /* v1.2.3 — 상단 사진/AI 블록 제거 · 하단(위치·태그 아래) 슬림 1줄 액션 바:
+       [사진 추가] 는 항상, [AI 삽화] 는 사진이 0장일 때만. 긴 안내 문구·[샘플 사진] 버튼은 제거.
+       사진이 1장 이상이면 기존 썸네일 그리드(삭제 버튼·압축 배지·메타)를 그 아래에 표시한다.
+       (위치 칸은 본문 바로 아래 그대로 둬 v1.2.1 키보드 황금 비율을 유지) */
+    var aiBtn = ed.photos.length === 0
+      ? '<button class="cp-chip ai" type="button" id="compAiCreateBtn"><span aria-hidden="true">🎨</span><span>AI 삽화</span></button>'
       : "";
-    wrap.innerHTML = '<div class="comp-photo-grid">' + items + refNote +
-      '<button class="cp-add" type="button" id="compAddPhoto">' + icon("image") + "<span>사진 추가</span></button>" +
-      '<button class="cp-add sample" type="button" id="compSamplePhoto">' + icon("sparkles") + "<span>샘플 사진</span></button>" +
-      "</div>" + aiRow;
+    var grid = (items || refNote) ? '<div class="comp-photo-grid">' + items + refNote + "</div>" : "";
+    wrap.innerHTML = '<div class="comp-photo-bar" id="compPhotoBar">' +
+      '<button class="cp-chip" type="button" id="compAddPhoto">' + icon("image") + "<span>사진 추가</span></button>" +
+      aiBtn + "</div>" + grid;
     var add = $("#compAddPhoto"); if (add) add.addEventListener("click", function () { $("#compPhotoFile").click(); });
-    var smp = $("#compSamplePhoto"); if (smp) smp.addEventListener("click", addSamplePhoto);
     $$("[data-rmphoto]", wrap).forEach(function (b) {
       b.addEventListener("click", function () { var i = Number(b.getAttribute("data-rmphoto")); state.editor.photos.splice(i, 1); renderCompPhotos(); markDirty(); });
     });
@@ -4855,20 +4885,6 @@
     $$("[data-rmtag]", wrap).forEach(function (b) {
       b.addEventListener("click", function () { state.editor.tags.splice(Number(b.getAttribute("data-rmtag")), 1); renderCompTags(); markDirty(); });
     });
-  }
-  var samplePhotoCycle = 0;
-  var SAMPLE_PHOTO_IDS = ["p05", "p01", "p14", "p10", "p13", "p06"];
-  function addSamplePhoto() {
-    var ed = state.editor; if (!ed) return;
-    var id = SAMPLE_PHOTO_IDS[samplePhotoCycle % SAMPLE_PHOTO_IDS.length]; samplePhotoCycle++;
-    var m = PHOTOS[id]; if (!m) return;
-    ed.photos.push({
-      src: m.src, alt: m.alt, badge: "WebP 2벌",
-      metaTitle: "400px · 28KB / 1600px · 212KB",
-      metaSub: "EXIF 2026.12.31 오후 5:22 · 울산 중구"
-    });
-    renderCompPhotos(); markDirty();
-    toast("샘플 사진을 넣었어요 · 400px/1600px WebP 2벌로 압축했어요", { icon: "image" });
   }
   function addPhotoFile(file) {
     var ed = state.editor; if (!ed || !file) return;
@@ -4974,6 +4990,11 @@
     if (!m) return s;
     return m[1] + "." + m[2] + "." + m[3] + " " + fmtTime(m[4] + ":" + m[5]);
   }
+  function refreshCompMetaText() {
+    var ed = state.editor; if (!ed) return;
+    var dt = $("#compDateText"); if (dt) dt.textContent = fmtDateYmd(ed.date || "");
+    var tm = $("#compTimeText"); if (tm) tm.textContent = fmtTimePadded(ed.time || "");
+  }
   function bindComposer() {
     var ed = state.editor; if (!ed) return;
     var title = $("#compTitle"), body = $("#compBody"), loc = $("#compLocation"), tgt = $("#compTagInput");
@@ -5001,9 +5022,22 @@
       ed.wxManual = false;
       if (ed.mode === "new" || ed.date !== today) ed.weather = null;
       syncComposerWeather(true);
+      refreshCompMetaText();
       markDirty();
     });
-    tIn.addEventListener("change", function () { if (tIn.value) { ed.time = tIn.value; markDirty(); } });
+    tIn.addEventListener("change", function () { if (tIn.value) { ed.time = tIn.value; refreshCompMetaText(); markDirty(); } });
+    /* v1.2.3 — 상단 1줄 메타 칩: 투명 input 이 칩 전체를 덮어 탭 한 번에 기본 날짜·시간 선택기가 열린다.
+       데스크톱(마우스·pointer: fine)에서는 input 클릭만으로 달력/시계가 안 열리므로 showPicker()로 보완. */
+    [dIn, tIn].forEach(function (inp) {
+      if (!inp) return;
+      inp.addEventListener("click", function () {
+        try {
+          if (typeof inp.showPicker !== "function") return;
+          if (!window.matchMedia || !window.matchMedia("(pointer: fine)").matches) return;
+          inp.showPicker();
+        } catch (e) {}
+      });
+    });
     // 날씨 배지(날짜 옆) 탭 → 아이콘·상태·기온 직접 보정 패널
     var wxBadge = $("#compWxBadge");
     if (wxBadge) wxBadge.addEventListener("click", function () { var cur = state.editor; if (!cur) return; cur.wxOpen = !cur.wxOpen; refreshWeatherBadge(); });
@@ -6082,7 +6116,7 @@
     $$("[data-tab]").forEach(function (b) { b.addEventListener("click", function () { onTabClick(b.getAttribute("data-tab")); }); });
     // 테마(PC 사이드바 세그먼트 — 설정 › 화면의 세그먼트는 #backupContent 위임으로 처리)
     $$("[data-theme-set]").forEach(function (b) { b.addEventListener("click", function () { setTheme(b.getAttribute("data-theme-set")); }); });
-    $("#tbSearchBtn").addEventListener("click", function () { if (state.view !== "list") setView("list"); var inp = $("#listSearch"); inp.focus(); window.scrollTo({ top: 0, behavior: "smooth" }); });
+    $("#tbSearchBtn").addEventListener("click", function () { if (state.view !== "list") setView("list"); var inp = $("#listSearch"); inp.focus(); listScrollToTop(); window.scrollTo({ top: 0, behavior: "smooth" }); });
     $("#tbLockBtn").addEventListener("click", function () { showLock({ preview: true }); });
     $("#sideNewBtn").addEventListener("click", function () { openComposer({ mode: "new" }); });
     $("#fabNew").addEventListener("click", function () { openComposer({ mode: "new" }); });
@@ -6098,9 +6132,10 @@
       state.listLimit = LIST_PAGE_SIZE;
       $("#searchClear").hidden = !state.query;
       renderListContainer();
+      listScrollToTop();
     });
     $("#searchClear").addEventListener("click", function () {
-      state.query = ""; state.listLimit = LIST_PAGE_SIZE; $("#listSearch").value = ""; $("#searchClear").hidden = true; renderListContainer(); $("#listSearch").focus();
+      state.query = ""; state.listLimit = LIST_PAGE_SIZE; $("#listSearch").value = ""; $("#searchClear").hidden = true; renderListContainer(); listScrollToTop(); $("#listSearch").focus();
     });
     // 태그 칩 (동적)
     $("#tagChips").addEventListener("click", function (ev) {
@@ -6108,7 +6143,7 @@
       var tg = b.getAttribute("data-tag");
       state.tag = tg ? tg : null;
       state.listLimit = LIST_PAGE_SIZE;
-      renderTagChips(); renderListContainer();
+      renderTagChips(); renderListContainer(); listScrollToTop();
     });
     // 목록 컨테이너 (동적)
     $("#listContainer").addEventListener("click", function (ev) {
@@ -6121,7 +6156,7 @@
       }
       var row = ev.target.closest("[data-entry]"); if (row) { openDetail(row.getAttribute("data-entry")); return; }
       var nb = ev.target.closest("[data-open-new]"); if (nb) { openComposer({ mode: "new" }); return; }
-      var rf = ev.target.closest("[data-reset-filter]"); if (rf) { state.query = ""; state.tag = null; state.listLimit = LIST_PAGE_SIZE; $("#listSearch").value = ""; $("#searchClear").hidden = true; renderTagChips(); renderListContainer(); return; }
+      var rf = ev.target.closest("[data-reset-filter]"); if (rf) { state.query = ""; state.tag = null; state.listLimit = LIST_PAGE_SIZE; $("#listSearch").value = ""; $("#searchClear").hidden = true; renderTagChips(); renderListContainer(); listScrollToTop(); return; }
       var gb = ev.target.closest("[data-goto-backup]"); if (gb) { setView("backup"); return; }
     });
 
@@ -6520,6 +6555,8 @@
       applyFontScale();
       bindStatic();
       renderAll();
+      /* v1.2.3 — 첫 진입(목록 탭)부터 고정 헤더 + 내부 스크롤(body.is-list-view) 적용 */
+      syncViewBodyClass(state.view || "list");
       autoPurgeExpiredTrash(); // v1.1.7 — 보관 기간(30일)이 지난 휴지통 항목이 있으면 시작 시 정리
       if (state.prefs.lock.biometric) {
         // 앱 실행 시 지문 잠금
@@ -6551,7 +6588,7 @@
       window.addEventListener("online", function () { if (cloud.user) scheduleCloudPush(300); });
     }).catch(function (err) {
       // IndexedDB를 못 여는 특이 환경에서도 샘플 데이터로 최소한 열리게(방어)
-      try { state.entries = deepCopy(SAMPLE.entries); state.trash = []; state.revs = {}; applyTheme(); applyFontScale(); bindStatic(); renderAll(); } catch (e) {}
+      try { state.entries = deepCopy(SAMPLE.entries); state.trash = []; state.revs = {}; applyTheme(); applyFontScale(); bindStatic(); renderAll(); syncViewBodyClass(state.view || "list"); } catch (e) {}
       if (window.console && console.warn) console.warn("DayLog init fallback:", err && err.message ? err.message : err);
     });
   }
