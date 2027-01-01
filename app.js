@@ -3216,15 +3216,139 @@
     var zipMB = photoMB * 0.92 + metaMB;
     return { entries: entries, photos: photos, photoMB: photoMB, metaMB: metaMB, totalMB: totalMB, pct: pct, zipMB: zipMB };
   }
+
+  /* ---------- v1.1.8: 실제 R2 사용량 (Worker GET /stats · 30초 캐시) ----------
+     - R2 Worker 연결 + 로그인(실제 내 일기장) 상태면 실제 R2 버킷(daylog/<uid>/photos/)의
+       파일 수·총 바이트를 Worker가 서버-사이드 SigV4 ListObjectsV2로 조회해 돌려준다.
+     - renderBackup 시 1회 자동 조회 + 30초 캐시, [새로고침] 버튼으로 즉시 재조회.
+     - 업로드·영구 삭제 성공 시 캐시를 무효화한다.
+     - 추정치(사진 수 × 0.40MB · 일기 수 × 0.02MB)를 실제 R2 사용량에 합산하지 않는다.
+     - 미로그인·오프라인은 "조회 대기 중", 실패는 "조회 실패 · 로컬 추정치"로 정직하게 표시하고
+       가짜 0MB를 표시하지 않는다. */
+  var R2_STATS_CACHE_MS = 30 * 1000;
+  var r2Stats = { status: "idle", data: null, fetchedAt: 0, failedAt: 0, error: "", uid: "", inflight: null, seq: 0 };
+  function r2StatsKey() { return (cloud.user && cloud.user.uid) || ""; }
+  function fmtStatBytes(bytes) {
+    var b = Number(bytes) || 0; if (b < 0) b = 0;
+    if (b === 0) return "0 KB";
+    if (b < 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + " MB (" + (b / 1024).toFixed(1) + " KB)";
+    if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + " MB";
+    return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  }
+  function fmtStatPct(pct) {
+    var p = Number(pct) || 0; if (p < 0) p = 0;
+    if (p === 0) return "0%";
+    if (p < 0.001) return "< 0.001%";
+    if (p < 0.1) return p.toFixed(3) + "%";
+    if (p < 1) return p.toFixed(2) + "%";
+    return p.toFixed(1) + "%";
+  }
+  function r2StatsClock(ms) {
+    try { var d = new Date(Number(ms) || Date.now()); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); } catch (e) { return ""; }
+  }
+  function r2StatsInvalidate() {
+    r2Stats.status = "idle"; r2Stats.data = null; r2Stats.fetchedAt = 0; r2Stats.failedAt = 0; r2Stats.error = ""; r2Stats.uid = "";
+    r2Stats.seq++;
+  }
+  function r2StatsView() {
+    var r2 = window.DayLogR2;
+    var r2Ready = !!(r2 && r2.isConfigured());
+    var loggedIn = !!(cloud.user && state.scope === cloudRealScope());
+    var online = !(typeof navigator !== "undefined" && navigator.onLine === false);
+    var st = r2Stats.status, data = r2Stats.data;
+    if (r2Stats.uid && r2Stats.uid !== r2StatsKey()) { st = "idle"; data = null; }
+    if (st === "ok" && (!data || !r2StatsKey())) { st = "idle"; data = null; }
+    if (!r2Ready) { st = "unconfigured"; data = null; }
+    else if (!loggedIn) { st = "idle"; data = null; }
+    else if (!online) { st = "offline"; data = null; }
+    return { r2Ready: r2Ready, loggedIn: loggedIn, online: online, st: st, data: data };
+  }
+  function r2StatsFetchable() {
+    var r2 = window.DayLogR2;
+    if (!r2 || typeof r2.fetchStats !== "function" || !r2.isConfigured()) return false;
+    if (!cloud.user || state.scope !== cloudRealScope()) return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+    return true;
+  }
+  function patchR2UsageDom() {
+    var el = $("#r2Usage");
+    if (el) el.innerHTML = r2UsageInnerHtml();
+  }
+  function ensureR2Stats(force) {
+    if (!r2StatsFetchable()) { patchR2UsageDom(); return Promise.resolve(null); }
+    if (force) { r2Stats.seq++; r2Stats.status = "idle"; r2Stats.error = ""; }
+    var key = r2StatsKey();
+    var fresh = r2Stats.status === "ok" && !!r2Stats.data && r2Stats.uid === key && (Date.now() - r2Stats.fetchedAt) < R2_STATS_CACHE_MS;
+    var recentFail = r2Stats.status === "error" && r2Stats.uid === key && (Date.now() - r2Stats.failedAt) < R2_STATS_CACHE_MS;
+    if (!force && (r2Stats.status === "loading" || fresh || recentFail)) { patchR2UsageDom(); return r2Stats.inflight || Promise.resolve(r2Stats.data || null); }
+    var seq = ++r2Stats.seq;
+    r2Stats.status = "loading"; r2Stats.error = ""; r2Stats.uid = key;
+    patchR2UsageDom();
+    var p = r2IdToken().then(function (idToken) {
+      if (!idToken) throw new Error("로그인이 필요해요");
+      return window.DayLogR2.fetchStats({ idToken: idToken });
+    }).then(function (d) {
+      if (seq !== r2Stats.seq) return null;
+      r2Stats.status = "ok"; r2Stats.data = d; r2Stats.fetchedAt = Date.now(); r2Stats.error = ""; r2Stats.uid = key;
+      patchR2UsageDom();
+      return d;
+    }, function (e) {
+      if (seq !== r2Stats.seq) return null;
+      r2Stats.status = "error"; r2Stats.error = (e && e.message) || "조회 실패"; r2Stats.data = null; r2Stats.fetchedAt = 0; r2Stats.failedAt = Date.now(); r2Stats.uid = key;
+      patchR2UsageDom();
+      return null;
+    });
+    r2Stats.inflight = p;
+    p.then(function () { if (r2Stats.inflight === p) r2Stats.inflight = null; });
+    return p;
+  }
+  /* 업로드·영구 삭제 성공 후: 캐시 무효화 → 저장소 카드가 화면에 있으면 바로 다시 조회 */
+  function onR2StatsDataChanged() {
+    r2StatsInvalidate();
+    if ($("#r2Usage") && r2StatsFetchable()) ensureR2Stats(false);
+    else patchR2UsageDom();
+  }
+  function r2UsageInnerHtml() {
+    var u = usageStats();
+    var v = r2StatsView();
+    var d = v.data;
+    var okData = v.st === "ok" && !!d;
+    var freeGB = okData && d.freeGB ? d.freeGB : R2_FREE_GB;
+    var stateSub, usedTxt, pctTxt, gaugeW = 0, photoTxt;
+    var estMB = u.photos * 0.40; // 실패 시에만 참고로 보여 주는 로컬 추정치(사진만 · 일기 글은 R2 사용량이 아님)
+    if (v.st === "unconfigured") { stateSub = "R2 미설정 · 로컬 폴백"; usedTxt = "—"; pctTxt = "—"; photoTxt = "— · R2 미연결"; }
+    else if (v.st === "offline") { stateSub = "조회 대기 중 · 오프라인"; usedTxt = "—"; pctTxt = "—"; photoTxt = "— · 오프라인"; }
+    else if (v.st === "idle") { stateSub = v.loggedIn ? "조회 대기 중" : "조회 대기 중 · 로그인 후 자동 조회"; usedTxt = "—"; pctTxt = "—"; photoTxt = "— · 로그인 후 조회"; }
+    else if (v.st === "error") {
+      stateSub = "조회 실패 · 로컬 추정치"; usedTxt = "—"; pctTxt = "—";
+      photoTxt = "— · 로컬 추정 ≈ " + (estMB < 1 ? (estMB * 1024).toFixed(0) + " KB" : estMB.toFixed(1) + " MB");
+    } else if (okData) {
+      stateSub = (v.st === "loading" ? "새로 고치는 중…" : "실제 버킷 기준 · " + r2StatsClock(r2Stats.fetchedAt) + " 확인");
+      usedTxt = fmtStatBytes(d.bytes); pctTxt = fmtStatPct(d.pct);
+      gaugeW = d.bytes > 0 ? clamp(d.pct, 1.2, 100) : 0;
+      photoTxt = Number(d.count).toLocaleString("ko-KR") + "장 · 실제 버킷 기준" + (d.truncated ? " · 1,000장 이상 일부 집계" : "");
+    } else { stateSub = "조회 중…"; usedTxt = "—"; pctTxt = "—"; photoTxt = "조회 중…"; }
+    var loading = v.st === "loading";
+    var btnDisabled = loading || !v.r2Ready || !v.loggedIn || !v.online;
+    var localTxt = "일기 " + u.entries + "편 · 사진 " + u.photos + "장 · 글은 별도 무료 한도";
+    return '<div class="r2-usage-top">' +
+      '<div class="r2-usage-title"><b id="r2UsageLabel">실제 R2 사용량</b><span class="r2-usage-sub" id="r2UsageSub" data-state="' + v.st + '">' + esc(stateSub) + '</span></div>' +
+      '<div class="r2-usage-right"><span><b id="r2Used">' + esc(usedTxt) + '</b> / ' + freeGB + 'GB · <span id="r2Pct">' + esc(pctTxt) + '</span></span>' +
+      '<button type="button" class="btn btn-outline btn-xs" id="r2StatsRefreshBtn"' + (btnDisabled ? " disabled" : "") + ' aria-label="R2 사용량 새로고침">' + icon("rotate") + '새로고침</button></div>' +
+      '</div>' +
+      '<div class="r2-gauge" role="img" aria-label="R2 사용량 10GB 중 ' + esc(usedTxt) + '"><i id="r2GaugeFill" style="width:' + gaugeW.toFixed(2) + '%"></i></div>' +
+      '<div class="r2-gauge-scale"><span>0</span><span>5GB</span><span>10GB</span></div>' +
+      '<div class="r2-breakdown">' +
+      '<div class="r2-bd" id="r2BdR2">' + icon("image") + '<span><b>R2 업로드 사진</b><span id="r2PhotoCount">' + esc(photoTxt) + '</span></span></div>' +
+      '<div class="r2-bd" id="r2BdLocal">' + icon("database") + '<span><b>로컬·Firestore</b><span id="r2LocalSummary">' + esc(localTxt) + '</span></span></div>' +
+      '</div>';
+  }
   function renderBackup() {
     var cont = $("#backupContent");
     var u = usageStats();
     var lk = state.prefs.lock;
     var trashCount = state.trash.length;
     var revCount = Object.keys(state.revs).reduce(function (a, k) { return a + state.revs[k].length; }, 0);
-    var usedTxt = u.totalMB < 1 ? (u.totalMB * 1024).toFixed(0) + "KB" : u.totalMB.toFixed(1) + "MB";
-    var pctTxt = u.pct < 0.01 ? "< 0.01%" : u.pct.toFixed(2) + "%";
-    var gaugeW = clamp(u.pct, 1.2, 100);
 
     /* ---- 화면 (v1.1.1: 테마 시스템 자동/라이트/다크 · 글자 크기 게이지) ---- */
     var themeVal = THEME_VALUES.indexOf(state.prefs.theme) >= 0 ? state.prefs.theme : "auto";
@@ -3392,13 +3516,7 @@
       '<div style="flex:1;min-width:0"><div class="r2-title">Cloudflare R2 Standard</div><div class="r2-sub">사진 보관함 · <b>10GB 무료 · 전송료 0원</b></div></div>' +
       '<span class="chip ' + (r2Ready ? "chip-ok" : "chip-warn") + '">' + (r2Ready ? "연결 설정됨" : "로컬 폴백 · 미설정") + '</span></div>' +
       '<div class="r2-chips"><span class="chip chip-line">10GB 무료</span><span class="chip chip-line">전송료 $0 (egress 0)</span><span class="chip chip-line">WebP 2벌 · 400px / 1600px</span><span class="chip chip-line">비공개 버킷</span></div>' +
-      '<div class="r2-usage"><div class="r2-usage-top"><b>예상 사용량</b><span><b id="r2Used">' + usedTxt + '</b> / 10GB · <span id="r2Pct">' + pctTxt + "</span></span></div>" +
-      '<div class="r2-gauge" role="img" aria-label="R2 사용량 10GB 중 ' + usedTxt + '"><i id="r2GaugeFill" style="width:' + gaugeW.toFixed(2) + '%"></i></div>' +
-      '<div class="r2-gauge-scale"><span>0</span><span>5GB</span><span>10GB</span></div>' +
-      '<div class="r2-breakdown">' +
-      '<div class="r2-bd">' + icon("image") + "<span><b>1600px 본문 " + u.photos + "장</b>× 0.36MB = " + (u.photos * 0.36).toFixed(1) + "MB</span></div>" +
-      '<div class="r2-bd">' + icon("image") + "<span><b>400px 썸네일 " + u.photos + "장</b>× 0.04MB = " + (u.photos * 0.04).toFixed(1) + "MB</span></div>" +
-      "</div></div>" +
+      '<div class="r2-usage" id="r2Usage">' + r2UsageInnerHtml() + "</div>" +
       '<div class="r2-rows">' +
       '<div class="r2-row">' + icon("database") + '<div><b>글 · 메타데이터 — Firestore (서울 리전)</b><span id="storageModeText">' + esc(firestoreStorageText()) + "</span></div></div>" +
       '<div class="r2-row">' + icon("image") + "<div><b>사진 — Cloudflare R2 · WebP 2벌 압축</b><span>사진을 고르면 브라우저에서 <b>400px 썸네일</b>과 <b>1600px 본문</b>용 WebP를 만들어 2벌로 저장해요.</span></div></div>" +
@@ -3449,6 +3567,7 @@
       '<div class="backup-col">' + r2Card + safetyCard + footer + "</div></div>";
 
     renderImportArea(true);
+    ensureR2Stats(false); // v1.1.8 — 실제 R2 사용량 자동 조회(30초 캐시 · [새로고침] 즉시 재조회)
   }
 
   /* ---------- 계정 · 동기화 카드 ---------- */
@@ -3590,6 +3709,7 @@
       });
       return chain.then(function () {
         if (uploaded) persistAll();
+        if (uploaded > 0) onR2StatsDataChanged(); // v1.1.8 — 실제 R2 사용량 캐시 무효화(다음 조회에 반영)
         if (failed > 0) failToast(failed);
         else if (uploaded > 0) toast("사진 " + uploaded + "장 R2 업로드 완료!", { icon: "cloud", type: "ok" });
         return { ok: failed === 0 && uploaded > 0, uploaded: uploaded, failed: failed };
@@ -3650,6 +3770,7 @@
         });
       });
       return chain.then(function () {
+        if (deleted > 0) onR2StatsDataChanged(); // v1.1.8 — 영구 삭제 성공 시 실제 R2 사용량 캐시 무효화·재조회
         if (deleted > 0) toast("R2 사진 " + deleted + "장도 함께 완전 삭제했어요", { icon: "cloud", type: "ok" });
         if (failed > 0) toast("R2 사진 " + failed + "장은 삭제하지 못했어요 · 연결/로그인을 확인해 주세요", { icon: "info", type: "warn" });
         return { ok: failed === 0, attempted: list.length, deleted: deleted, failed: failed };
@@ -5798,6 +5919,7 @@
         if (String(v).trim() && !r2.validWorkerUrl(v)) { toast("Worker URL 형식이 올바르지 않아요 (https://…workers.dev)", { type: "warn", icon: "info" }); return; }
         r2.setWorkerUrl(v);
         cloud.r2Status = ""; cloud.r2Info = ""; cloud.r2Error = "";
+        r2StatsInvalidate();
         renderBackup();
         toast(String(v).trim() ? "R2 Worker URL을 이 브라우저에 저장했어요 · 백업 파일에는 포함되지 않아요" : "R2 Worker URL을 지웠어요 · 로컬(IndexedDB) 폴백으로 동작해요", { icon: "cloud", type: "ok" });
         return;
@@ -5805,10 +5927,12 @@
       if (t.closest("#r2ClearBtn")) {
         if (window.DayLogR2) window.DayLogR2.clearWorkerUrl();
         cloud.r2Status = ""; cloud.r2Info = ""; cloud.r2Error = "";
+        r2StatsInvalidate();
         renderBackup();
         toast("R2 Worker 연결을 해제했어요 · 로컬(IndexedDB) 폴백으로 동작해요", { icon: "cloud" });
         return;
       }
+      if (t.closest("#r2StatsRefreshBtn")) { ensureR2Stats(true); return; }
       if (t.closest("#r2TestBtn")) { r2TestConnection(); return; }
       if (t.closest("#lockPreviewBtn")) { showLock({ preview: true }); return; }
       if (t.closest("#lockNowBtn")) { showLock({ preview: false }); return; }
@@ -6182,6 +6306,11 @@
     storage: { flushNow: persistNow, switchScope: switchScope, loadScope: idbLoadScope },
     cloudApi: { push: cloudPush, pull: pullFromCloud, syncNow: manualCloudSync, bulkUpload: cloudBulkUpload, pendingDeletes: cloudPendingDeletes, queueDelete: cloudQueueDelete, writeMeta: writeCloudMeta },
     r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload, deletePhotos: deleteR2PhotosForKeys },
+    // v1.1.8 진단 훅 — 실제 R2 사용량
+    r2StatsApi: {
+      get: function () { return { status: r2Stats.status, data: r2Stats.data ? deepCopy(r2Stats.data) : null, fetchedAt: r2Stats.fetchedAt, error: r2Stats.error, uid: r2Stats.uid }; },
+      fetch: function () { return ensureR2Stats(false); }, force: function () { return ensureR2Stats(true); }, invalidate: r2StatsInvalidate
+    },
     // v1.1.7 진단 훅 — 휴지통 영구 삭제 R2 자동 삭제
     trashApi: { autoPurge: autoPurgeExpiredTrash, collectKeys: collectR2KeysFrom, exclusiveKeys: collectExclusiveR2Keys, deleteR2: deleteR2PhotosForKeys, deleteR2ForRemoved: deleteR2PhotosForRemovedEntries },
     biometric: { nativeAvailable: nativeBiometricAvailable, requestNative: requestNativeBiometric, webAuthnPlatformAvailable: webAuthnPlatformAvailable },

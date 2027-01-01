@@ -1,4 +1,6 @@
-/* 데이로그(DayLog) v1.1.7 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.1.8 — 오프라인 PWA 서비스워커
+ * v1.1.8: 설정·백업 › 저장소 카드에 실제 R2 사용량(Worker GET /stats · v1.3.0 ListObjectsV2) 표시
+ *         · 일기 상세 모달 긴 주소 가로 넘침 수정 (웹 전용 · android/ 무변경)
  * v1.1.7: 휴지통 영구 삭제·모두 비우기·30일 만료 자동 정리 시 R2 사진도 Worker /object/delete로 완전 삭제
  *         (휴지통 이동·30일 보관 중에는 삭제 안 함 · 웹 전용 · android/ 무변경)
  * v1.1.6: R2 업로드 1600px 본문용 WebP(fullSrc) · 업로드 성공/실패 토스트 · r2Key 사진 presignGet 자동 로드
@@ -9,15 +11,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.1.7";
+const CACHE = "daylog-v1.1.8";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.1.7",
+  "./styles.css?v=1.1.8",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.1.7",
-  "./app.js?v=1.1.7",
+  "./r2-client.js?v=1.1.8",
+  "./app.js?v=1.1.8",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

@@ -1677,3 +1677,46 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
 .photo-save-bar .photo-save-btn { white-space: nowrap; min-height: 34px; }
 .photo-save-bar .photo-save-btn .ic { width: 13px; height: 13px; }
 @media (prefers-reduced-motion: reduce) { .r2-remote.r2-pending { animation: none; } }
+
+/* ============================================================
+   v1.1.8 — 실제 R2 사용량 표시(30초 캐시 · [새로고침]) + 일기 상세 긴 주소 가로 넘침 수정
+   ============================================================ */
+.r2-usage-title { display: flex; align-items: baseline; gap: 4px 7px; flex-wrap: wrap; min-width: 0; }
+.r2-usage-top .r2-usage-sub { font-size: calc(11px * var(--font-scale)); color: var(--text-3); font-weight: 600; }
+.r2-usage-right { display: flex; align-items: center; gap: 5px 7px; flex-wrap: wrap; margin-left: auto; min-width: 0; max-width: 100%; }
+.r2-usage-right > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.r2-usage-right .btn { height: 26px; padding: 0 8px; border-radius: 8px; font-size: calc(11.5px * var(--font-scale)); gap: 4px; flex: none; }
+.r2-usage-right .btn .ic { width: 12px; height: 12px; }
+#r2Usage .r2-bd span { min-width: 0; overflow-wrap: anywhere; }
+#r2Usage .r2-bd .ic { flex: none; }
+
+/* 일기 상세 모달: 어떤 긴 주소·제목·URL이 들어와도 모달 폭 안에서 줄바꿈(가로 넘침 0px) */
+.detail-sheet { width: 100%; max-width: 100%; box-sizing: border-box; overflow: hidden; overflow-wrap: anywhere; word-break: keep-all; }
+.detail-sheet, .detail-sheet * { box-sizing: border-box; min-width: 0; }
+.detail-scroll { overflow-x: hidden; max-width: 100%; }
+.detail-hero { width: 100%; max-width: 100%; overflow: hidden; }
+.detail-hero img { max-width: 100%; }
+.detail-body-wrap { width: 100%; max-width: 100%; }
+.detail-date, .detail-title, .detail-text, .detail-info, .detail-info-row, .detail-photo-note, .detail-mem-link, .rev-box, .photo-save-bar, .ai-illus-row, .ai-illus-own { max-width: 100%; }
+.detail-title { word-break: keep-all; }
+.detail-text p { max-width: 100%; }
+.detail-meta { max-width: 100%; min-width: 0; align-items: flex-start; }
+.detail-meta .chip { height: auto; min-height: 28px; padding: 4px 10px; max-width: 100%; min-width: 0; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-height: 1.42; text-align: left; }
+.detail-meta .chip .ic { flex: none; }
+.detail-meta .chip-wx { background: var(--accent-soft); color: var(--accent-ink); font-weight: 700; }
+.detail-meta .chip-wx-src { font-size: calc(10.5px * var(--font-scale)); padding: 3px 8px; min-height: 24px; }
+.detail-info-row { flex-wrap: wrap; }
+.detail-info-row .di-l { flex: none; }
+.detail-info-row .di-v { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.detail-info-row .di-v.mono { word-break: break-all; }
+.detail-gallery, .detail-gallery button, .detail-gallery figure { max-width: 100%; min-width: 0; }
+.detail-actions-bottom { box-sizing: border-box; max-width: 100%; }
+.detail-mem-link .dml-text b, .detail-mem-link .dml-text span { overflow-wrap: anywhere; }
+
+/* 목록·캘린더 날짜 패널·추억 타임라인의 긴 주소도 넘치지 않게 */
+.dp-card-meta { flex-wrap: wrap; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: keep-all; }
+.dp-card-meta > span, .dp-card-meta .dp-wx { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.tl-card-meta { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: keep-all; }
+.tl-card-meta > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.entry-meta .meta-loc { overflow-wrap: anywhere; }
+.dp-card-title, .dp-card-excerpt, .tl-card-title, .tl-card-excerpt { max-width: 100%; overflow-wrap: anywhere; word-break: keep-all; }

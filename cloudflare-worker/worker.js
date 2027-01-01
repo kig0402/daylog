@@ -1,5 +1,5 @@
 /* ============================================================
-   데이로그(DayLog) v1.2.0 — Cloudflare Worker (R2 presigned URL 발급 · 영구 삭제)
+   데이로그(DayLog) v1.3.0 — Cloudflare Worker (R2 presigned URL 발급 · 영구 삭제 · 실제 R2 사용량)
    ----------------------------------------------------------------------------
    흐름:
      1) 앱이 하루투두/데이로그 Firebase 계정으로 로그인해 받은 ID 토큰(JWT)을
@@ -20,6 +20,10 @@
          R2에서 완전히 지운다. 브라우저에 R2 키가 노출되지 않고, R2 버킷 CORS에
          DELETE를 추가할 필요도 없다. 본인 uid 폴더 키만 허용한다.
          R2 204/404(이미 없음) → 200 { ok:true, key, deleted: status===204 }, 그 외 → 502
+     GET  /stats            → { ok:true, count, bytes, freeBytes, pct, truncated, checkedAt }  (로그인 필요 · v1.3.0)
+         Worker가 서버-사이드 S3 SigV4 GET(daylog-photos?list-type=2&prefix=daylog/<uid>/photos/)으로
+         본인 사진의 실제 파일 수·총 바이트를 합산한다(continuation-token 페이지네이션 최대 20페이지 =
+         1,000장 초과도 정확). 읽기 전용 ListObjectsV2만 수행하며 버킷은 일절 변경하지 않는다.
      OPTIONS *              → CORS preflight
 
    필요한 환경변수/시크릿(wrangler.toml + wrangler secret):
@@ -33,7 +37,7 @@
      ALLOWED_UIDS          = ""      (비우면 모든 로그인 사용자 허용 · 특정 uid만 허용하려면 쉼표 구분)
    ============================================================ */
 
-const WORKER_VERSION = "1.2.0";
+const WORKER_VERSION = "1.3.0";
 const JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const MAX_TTL = 300; // 5분 (요청 값이 더 커도 300초로 제한)
 const KEY_RE = /^daylog\/([A-Za-z0-9_-]{1,128})\/photos\/([A-Za-z0-9._-]{1,160})$/;
@@ -230,6 +234,110 @@ async function deleteR2Object(env, { key, nowMs }) {
   return { status: res.status, url: "https://" + host + canonicalUri, signedHeaders, amzDate, payloadHash };
 }
 
+/* ---------- v1.3.0: 실제 R2 사용량 (서버-사이드 S3 SigV4 GET ListObjectsV2 · 읽기 전용) ----------
+   Worker가 자기 시크릿으로 R2 S3 API에 GET /<bucket>?list-type=2&prefix=daylog/<uid>/photos/를 보낸다.
+   버킷은 일절 변경하지 않으며(읽기 전용), 브라우저에는 R2 키가 전혀 내려가지 않는다.
+   XML에서는 <KeyCount>/<Contents><Size>/<IsTruncated>/<NextContinuationToken>만 파싱한다.
+   페이지네이션은 continuation-token으로 최대 20페이지(1,000장 초과)까지 합산한다. */
+const STATS_MAX_PAGES = 20;
+const R2_FREE_BYTES = 10 * 1024 * 1024 * 1024; // 10GB 무료
+function r2QueryEncode(s) {
+  return uriEncode(s);
+}
+/* S3 SigV4 GET(쿼리 포함) 서명 → { url, headers } */
+async function signR2Get(env, { canonicalUri, query, nowMs }) {
+  const { accessKeyId, secret, host } = r2Config(env);
+  const region = "auto";
+  const service = "s3";
+  const d = new Date(nowMs);
+  const amzDate = d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z"); // YYYYMMDDTHHMMSSZ
+  const dateStamp = amzDate.slice(0, 8);
+  const credentialScope = dateStamp + "/" + region + "/" + service + "/aws4_request";
+  const pairs = Object.keys(query || {}).sort().map((k) => [k, String(query[k])]);
+  const canonicalQuery = pairs.map(([k, v]) => r2QueryEncode(k) + "=" + r2QueryEncode(v)).join("&");
+  const payloadHash = await sha256Hex(""); // GET 본문 없음(빈 본문 해시)
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+  const canonicalHeaders = "host:" + host + "\n" + "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + amzDate + "\n";
+  const canonicalRequest = ["GET", canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, await sha256Hex(canonicalRequest)].join("\n");
+  const kDate = await hmac(new TextEncoder().encode("AWS4" + secret), dateStamp);
+  const kRegion = await hmac(kDate, region);
+  const kService = await hmac(kRegion, service);
+  const kSigning = await hmac(kService, "aws4_request");
+  const signature = bufToHex(await hmac(kSigning, stringToSign));
+  const authorization = "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/" + credentialScope + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature;
+  const url = "https://" + host + canonicalUri + (canonicalQuery ? "?" + canonicalQuery : "");
+  return { url, headers: { "x-amz-date": amzDate, "x-amz-content-sha256": payloadHash, "authorization": authorization } };
+}
+/* ListObjectsV2 XML에서 필요한 값만 정규식으로 파싱 */
+function parseListV2Xml(xml) {
+  const s = String(xml || "");
+  const pick = (tag) => {
+    const m = new RegExp("<" + tag + ">([\\s\\S]*?)</" + tag + ">").exec(s);
+    return m ? m[1] : "";
+  };
+  const keyCountRaw = pick("KeyCount");
+  const keyCount = /^\d+$/.test(keyCountRaw.trim()) ? Number(keyCountRaw.trim()) : null;
+  let bytes = 0, seenSizes = 0;
+  const re = /<Contents>[\s\S]*?<\/Contents>/g;
+  let cm;
+  while ((cm = re.exec(s))) {
+    const sm = /<Size>\s*(\d+)\s*<\/Size>/.exec(cm[0]);
+    if (sm) { bytes += Number(sm[1]); seenSizes++; }
+  }
+  return {
+    keyCount,
+    contentsCount: seenSizes,
+    bytes,
+    truncated: /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(s),
+    nextToken: (() => { const m = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(s); return m ? m[1].trim() : ""; })()
+  };
+}
+/* 본인 uid 사진 폴더의 실제 파일 수·총 바이트를 페이지네이션으로 합산 */
+async function listR2UserStats(env, { uid, nowMs, maxPages }) {
+  const { bucket } = r2Config(env);
+  const limit = Math.max(1, Math.min(STATS_MAX_PAGES, Number(maxPages) || STATS_MAX_PAGES));
+  const prefix = "daylog/" + uid + "/photos/";
+  const canonicalUri = "/" + uriEncode(bucket);
+  let count = 0, bytes = 0, pages = 0, truncated = false, token = "", keyCountSum = 0;
+  for (let i = 0; i < limit; i++) {
+    const query = { "list-type": "2", prefix };
+    if (token) query["continuation-token"] = token;
+    const signed = await signR2Get(env, { canonicalUri, query, nowMs });
+    const res = await fetch(signed.url, { method: "GET", headers: signed.headers });
+    pages++;
+    if (!res.ok) {
+      const e = new Error("R2 사용량을 조회하지 못했어요 (R2 HTTP " + res.status + ")");
+      e.status = 502; e.code = "r2-stats-failed";
+      throw e;
+    }
+    const parsed = parseListV2Xml(await res.text());
+    count += parsed.contentsCount;
+    bytes += parsed.bytes;
+    if (parsed.keyCount !== null) keyCountSum += parsed.keyCount;
+    if (!parsed.truncated || !parsed.nextToken) { truncated = false; break; }
+    token = parsed.nextToken;
+    truncated = true;
+  }
+  return { count, bytes, pages, truncated, keyCountSum };
+}
+
+/* ---------- 공용 인증(Bearer Firebase ID 토큰 + ALLOWED_UIDS) ---------- */
+async function requireFirebaseUser(request, env) {
+  const projectId = env.FIREBASE_PROJECT_ID || "harutodo-bf5c7";
+  const authz = request.headers.get("authorization") || "";
+  const m = /^Bearer\s+(.+)$/i.exec(authz);
+  if (!m) throw authErr("로그인이 필요해요 (Firebase ID 토큰이 없어요)");
+  const tok = await verifyFirebaseIdToken(m[1].trim(), projectId, Date.now());
+  const allowedUids = String(env.ALLOWED_UIDS || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (allowedUids.length && !allowedUids.includes(tok.uid)) {
+    const e = new Error("이 계정은 데이로그 저장소에 접근할 수 없어요");
+    e.status = 403; e.code = "uid-not-allowed";
+    throw e;
+  }
+  return tok;
+}
+
 /* ---------- 요청 처리 ---------- */
 export default {
   async fetch(request, env) {
@@ -247,19 +355,39 @@ export default {
     if (url.pathname === "/health" && request.method === "GET") {
       return json(200, { ok: true, service: "daylog-r2-worker", version: WORKER_VERSION, ttl: MAX_TTL }, pre);
     }
+    if (url.pathname === "/stats" && (request.method === "GET" || request.method === "POST")) {
+      try {
+        const tok = await requireFirebaseUser(request, env);
+        let st;
+        try {
+          st = await listR2UserStats(env, { uid: tok.uid, nowMs: Date.now(), maxPages: STATS_MAX_PAGES });
+        } catch (e) {
+          if (e && e.status) throw e; // worker-not-configured(500) · r2-stats-failed(502)
+          const be = new Error("R2 사용량을 조회하지 못했어요 · 연결을 확인해 주세요");
+          be.status = 502; be.code = "r2-stats-failed";
+          throw be;
+        }
+        const pct = (st.bytes / R2_FREE_BYTES) * 100;
+        return json(200, {
+          ok: true,
+          count: st.count,
+          bytes: st.bytes,
+          freeBytes: R2_FREE_BYTES,
+          freeGB: 10,
+          pct: pct,
+          truncated: st.truncated,
+          pages: st.pages,
+          uid: tok.uid,
+          checkedAt: new Date(Date.now()).toISOString()
+        }, pre);
+      } catch (e) {
+        const status = e && e.status ? e.status : 500;
+        return json(status, { ok: false, code: (e && e.code) || "error", error: (e && e.message) || "요청을 처리하지 못했어요" }, pre);
+      }
+    }
     if ((url.pathname === "/presign/put" || url.pathname === "/presign/get") && request.method === "POST") {
       try {
-        const projectId = env.FIREBASE_PROJECT_ID || "harutodo-bf5c7";
-        const authz = request.headers.get("authorization") || "";
-        const m = /^Bearer\s+(.+)$/i.exec(authz);
-        if (!m) throw authErr("로그인이 필요해요 (Firebase ID 토큰이 없어요)");
-        const tok = await verifyFirebaseIdToken(m[1].trim(), projectId, Date.now());
-        const allowedUids = String(env.ALLOWED_UIDS || "").split(",").map((s) => s.trim()).filter(Boolean);
-        if (allowedUids.length && !allowedUids.includes(tok.uid)) {
-          const e = new Error("이 계정은 데이로그 저장소에 접근할 수 없어요");
-          e.status = 403; e.code = "uid-not-allowed";
-          throw e;
-        }
+        const tok = await requireFirebaseUser(request, env);
         let body = {};
         try { body = await request.json(); } catch (e) { body = {}; }
         const key = String((body && body.key) || "");
@@ -296,17 +424,7 @@ export default {
     }
     if (url.pathname === "/object/delete" && request.method === "POST") {
       try {
-        const projectId = env.FIREBASE_PROJECT_ID || "harutodo-bf5c7";
-        const authz = request.headers.get("authorization") || "";
-        const m = /^Bearer\s+(.+)$/i.exec(authz);
-        if (!m) throw authErr("로그인이 필요해요 (Firebase ID 토큰이 없어요)");
-        const tok = await verifyFirebaseIdToken(m[1].trim(), projectId, Date.now());
-        const allowedUids = String(env.ALLOWED_UIDS || "").split(",").map((s) => s.trim()).filter(Boolean);
-        if (allowedUids.length && !allowedUids.includes(tok.uid)) {
-          const e = new Error("이 계정은 데이로그 저장소에 접근할 수 없어요");
-          e.status = 403; e.code = "uid-not-allowed";
-          throw e;
-        }
+        const tok = await requireFirebaseUser(request, env);
         let body = {};
         try { body = await request.json(); } catch (e) { body = {}; }
         const key = String((body && body.key) || "");
@@ -345,4 +463,4 @@ export default {
 };
 
 /* 테스트용 내부 노출(Cloudflare Workers 런타임에서는 무해) */
-export const __test__ = { presignR2, deleteR2Object, verifyFirebaseIdToken, uriEncode, WORKER_VERSION };
+export const __test__ = { presignR2, deleteR2Object, signR2Get, parseListV2Xml, listR2UserStats, verifyFirebaseIdToken, uriEncode, WORKER_VERSION, R2_FREE_BYTES, STATS_MAX_PAGES };

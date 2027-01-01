@@ -1,9 +1,11 @@
 /* ============================================================
-   데이로그(DayLog) v1.2.0 — Cloudflare R2 presigned client (r2-client.js)
+   데이로그(DayLog) v1.1.8 — Cloudflare R2 presigned client (r2-client.js)
    - 사진 원본은 비공개 R2 버킷에 보관하고, 앱은 Cloudflare Worker가 발급한
      "5분 만료 Presigned PUT/GET URL"로만 업로드·조회한다.
    - v1.1.7: 영구 삭제한 일기의 사진은 Worker의 POST /object/delete로 R2에서
      완전히 지운다(서버-사이드 SigV4 DELETE · 브라우저에 R2 키 미노출).
+   - v1.1.8: Worker GET /stats로 실제 R2 버킷(본인 uid 사진 폴더)의 파일 수·바이트를
+     조회한다(서버-사이드 SigV4 ListObjectsV2 합산 · 읽기 전용 · R2 키 미노출).
    - Worker URL은 이 브라우저(localStorage)에만 저장하며, JSON/ZIP/PDF 백업과
      GitHub 저장소에는 절대 포함되지 않는다.
    - 브라우저 번들·저장소에는 R2 API 키/시크릿이 들어가지 않는다.
@@ -150,6 +152,29 @@
       return { ok: true, key: d.key || key, deleted: d.deleted !== false };
     });
   }
+  /* v1.1.8 — 실제 R2 사용량: Worker GET /stats → 서버-사이드 SigV4 ListObjectsV2 합산값
+     { ok, count, bytes, freeBytes, freeGB, pct, truncated, checkedAt }. 읽기 전용. */
+  function fetchStats(opts) {
+    opts = opts || {};
+    if (!opts.idToken) return Promise.reject(makeErr("로그인 후 이용할 수 있어요 (Firebase ID 토큰 필요)", "no-token"));
+    return workerFetch("/stats", { method: "GET", idToken: opts.idToken }).then(function (d) {
+      if (!d || d.ok !== true || typeof d.count !== "number" || typeof d.bytes !== "number" || d.count < 0 || d.bytes < 0) {
+        throw makeErr("R2 사용량 응답 형식이 올바르지 않아요", "bad-stats");
+      }
+      var freeBytes = (typeof d.freeBytes === "number" && d.freeBytes > 0) ? d.freeBytes : 10 * 1024 * 1024 * 1024;
+      var pct = (typeof d.pct === "number" && isFinite(d.pct)) ? d.pct : (d.bytes / freeBytes) * 100;
+      return {
+        ok: true,
+        count: d.count,
+        bytes: d.bytes,
+        freeBytes: freeBytes,
+        freeGB: (typeof d.freeGB === "number" && d.freeGB > 0) ? d.freeGB : Math.round(freeBytes / (1024 * 1024 * 1024)),
+        pct: pct,
+        truncated: d.truncated === true,
+        checkedAt: d.checkedAt || new Date().toISOString()
+      };
+    });
+  }
   /* 서명 GET URL 발급 (조회 전용) */
   function getBlobUrl(opts) {
     return presignGet(opts).then(function (p) {
@@ -178,6 +203,7 @@
     presignPut: presignPut,
     presignGet: presignGet,
     deleteObject: deleteObject,
+    fetchStats: fetchStats,
     uploadBlob: uploadBlob,
     getBlobUrl: getBlobUrl,
     _clearCache: function () { memCache = {}; }
