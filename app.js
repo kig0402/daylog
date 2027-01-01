@@ -1,5 +1,6 @@
 /* ============================================================
-   데이로그(DayLog) v1.2.10 — app.js
+   데이로그(DayLog) v1.2.11 — app.js
+   - v1.2.11 (asset — 웹 전용): AI 삽화 429 오류를 무료 등급(limit 0·유료 결제 필요)과 일시 한도(재시도 시간)로 구분해 안내
    - v1.2.10 (asset — 웹 전용): 목록 탭 상단의 ‘과거의 오늘’ 추억 배너 삭제(별도 추억 탭 유지)
    - v1.2.9 (asset — 웹 전용):
        ① Day One .zip(JSON + photos/ 폴더) 사진 자동 가져오기 — File.slice() 로 EOCD·중앙 디렉터리만 읽어 인덱싱(ZIP64 지원),
@@ -70,7 +71,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.10";
+  var APP_VERSION = "1.2.11";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -3866,6 +3867,7 @@
       '<div class="wx-key-row"><input type="password" id="geminiKeyInp" value="" placeholder="' + (hasGKey ? "API 키 저장됨 · 바꾸려면 새 키" : "Gemini API 키 (AIza…)") + '" autocomplete="off" spellcheck="false" aria-label="Gemini API 키"><button class="btn btn-primary btn-sm" type="button" id="geminiKeySaveBtn">저장</button>' +
       (hasGKey ? '<button class="btn btn-outline btn-sm" type="button" id="geminiKeyClearBtn">키 지우기</button>' : "") +
       '</div>' +
+      '<p class="ai-note">이미지 생성 모델은 무료 등급에서 쓸 수 없어요 · Google AI Studio에서 API 키 프로젝트의 결제(유료 등급)를 켜 주세요.</p>' +
       '</div></div>';
 
     /* ---- R2 저장소 ---- */
@@ -6437,7 +6439,7 @@
       } else {
         body = ctxHtml + stylesHtml +
           '<div class="ai-actions"><button class="btn btn-primary btn-block" type="button" id="aiGenerateBtn"><span aria-hidden="true">🎨</span> 이 글로 삽화 만들기</button></div>' +
-          '<p class="ai-note">' + esc(GEMINI_IMAGE_MODEL) + ' 모델이 글의 계절·날씨·장소·내용을 바탕으로 그림 한 장을 만들어요. 만든 그림은 <b>미리보기</b>에서 붙일지 결정할 수 있어요.</p>';
+          '<p class="ai-note">' + esc(GEMINI_IMAGE_MODEL) + ' 모델이 글의 계절·날씨·장소·내용을 바탕으로 그림 한 장을 만들어요. 이미지 생성은 <b>유료 등급(결제 연결) 프로젝트의 키</b>가 필요해요. 만든 그림은 <b>미리보기</b>에서 붙일지 결정할 수 있어요.</p>';
       }
     }
     sheet.innerHTML =
@@ -6484,7 +6486,14 @@
     if (status === 400) return "요청 형식 오류예요" + (apiMsg ? " · " + apiMsg.slice(0, 120) : "");
     if (status === 401 || status === 403) return "API 키가 올바르지 않거나 Gemini API 사용 권한이 없어요 · 설정 › AI 삽화에서 키를 확인해 주세요";
     if (status === 404) return "이 모델(" + GEMINI_IMAGE_MODEL + ")을 이 키로 쓸 수 없어요 · Google AI Studio에서 사용할 수 있는지 확인해 주세요";
-    if (status === 429) return "요청 한도를 넘었어요 · 잠시 후 다시 시도해 주세요";
+    if (status === 429) {
+      /* v1.2.11 — 이미지 생성 모델은 무료 등급에서 limit 0 으로 막힌다. 기다려도 풀리지 않으므로
+         일시적인 분/일 한도와 구분해, API 키 프로젝트의 유료 결제(등급) 확인을 안내한다. */
+      if (/limit:\s*0|free[_ ]?tier/i.test(txt || "")) return "이미지 생성 모델은 무료 등급에서 쓸 수 없어요 · Google AI Studio에서 이 API 키가 속한 프로젝트의 결제(유료 등급)를 켜 주세요";
+      var retry = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(txt || "");
+      if (retry) return "요청 한도를 넘었어요 · 약 " + Math.ceil(parseFloat(retry[1])) + "초 뒤 다시 시도해 주세요";
+      return "요청 한도를 넘었어요 · 잠시 후 다시 시도해 주세요";
+    }
     if (status >= 500) return "Google Gemini 서버가 잠시 응답하지 않아요 · 잠시 후 다시 시도해 주세요";
     return "삽화를 만들지 못했어요" + (apiMsg ? " · " + apiMsg.slice(0, 120) : " (" + status + ")");
   }
