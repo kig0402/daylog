@@ -404,7 +404,7 @@
     monthly: { enabled: false, lastMonthlyBackupYM: "", lastAt: "" }  // v1.1.1: 매월 1일 자동 백업
   };
   var today = todayStr();
-  var lock = { visible: false, mode: "app", busy: false, hiddenAt: null };
+  var lock = { visible: false, mode: "app", busy: false, hiddenAt: null, autoPrompted: false, autoTimer: null };
 
   /* ---------- 저장/불러오기: IndexedDB 메인 캐시 + localStorage(설정·초안·폴백) ----------
      v1.0.1까지 일기·휴지통·리비전을 localStorage(5MB 제한)에 저장했다.
@@ -1669,14 +1669,21 @@
   }
 
   /* ============================================================
-     v1.1.1 — 좌측 엣지 스와이프 뒤로가기 + Android 뒤로가기(popstate) 자동 저장 가드
-     - 인식: startX <= 28px → 오른쪽으로 dx >= 65px + 수평 우세(dx > |dy| * 1.4)
-     - 우선순위: 열린 상위 오버레이 닫기(확인창 → PDF → 날씨 보정 → 작성/수정 → 상세 → 휴지통 → 날짜 시트)
+     v1.1.1 (v1.1.4 보강) — 좌측 엣지 스와이프 뒤로가기 + Android 뒤로가기(popstate) 자동 저장 가드
+     - 인식: startX <= EDGE_ZONE(48px) → 오른쪽으로 dx >= EDGE_DIST(55px) + 수평 우세(dx > |dy| * 1.4)
+     - v1.1.4: 터치는 touchstart / touchmove{passive:false} / touchend / touchcancel 로 전담(OS·WebView 가로채기 차단),
+                데스크톱 마우스는 pointer 이벤트로 호환(터치 포인터 무시 → 중복 발동 0)
+     - 우선순위: 열린 상위 오버레이 닫기(확인창 → PDF → AI 삽화 → 날씨 보정 → 작성/수정 → 상세 → 휴지통 → 날짜 시트)
                  → 없으면 직전 탭(tabHistory) → 비면 목록 탭
-     - 지문 잠금 화면이 떠 있으면 발동하지 않고, 캘린더 3패널 스와이프는 startX > 28px에서만 시작한다.
+     - 지문 잠금 화면이 떠 있으면 발동하지 않고, 캘린더 3패널 스와이프는 startX > EDGE_ZONE(48px)에서만 시작한다.
      ============================================================ */
-  var EDGE_ZONE = 28, EDGE_DIST = 65, EDGE_SLOPE = 1.4;
-  var edgeBack = { active: false, dragging: false, pointerId: null, startX: 0, startY: 0, dx: 0, dy: 0, axis: null, ready: false, suppressClick: false, suppressTimer: null, lastFired: 0 };
+  var EDGE_ZONE = 48, EDGE_DIST = 55, EDGE_SLOPE = 1.4;
+  var edgeBack = { active: false, dragging: false, source: null, id: null, pointerId: null, touchId: null, startX: 0, startY: 0, dx: 0, dy: 0, axis: null, ready: false, suppressClick: false, suppressTimer: null, lastFired: 0 };
+  function touchById(list, id) {
+    if (!list) return null;
+    for (var i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
+    return null;
+  }
   var composerGuard = { pushed: false, releasing: false };
   function pushComposerGuard() {
     if (composerGuard.pushed) return;
@@ -1727,54 +1734,105 @@
     if (state.dayPanelOpen) { closeDayPanel(); return true; }
     return tabBack();
   }
+  var EDGE_INPUT_SEL = "input, textarea, select, [contenteditable='true']";
+  function edgeInputTarget(target) {
+    var el = target && target.nodeType === 1 ? target : null;
+    return !!(el && el.closest && el.closest(EDGE_INPUT_SEL));
+  }
+  function edgeBegin(source, id, x, y) {
+    if (lock.visible) return;
+    if (x > EDGE_ZONE) return;
+    edgeBack.active = true; edgeBack.dragging = false; edgeBack.axis = null; edgeBack.ready = false;
+    edgeBack.source = source; edgeBack.id = id;
+    edgeBack.pointerId = source === "pointer" ? id : null; edgeBack.touchId = source === "touch" ? id : null;
+    edgeBack.startX = x; edgeBack.startY = y;
+    edgeBack.dx = 0; edgeBack.dy = 0;
+  }
+  function edgeMove(x, y, ev) {
+    if (!edgeBack.active) return false;
+    var dx = x - edgeBack.startX, dy = y - edgeBack.startY;
+    edgeBack.dx = dx; edgeBack.dy = dy;
+    if (!edgeBack.dragging) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return false;
+      if (edgeBack.axis === null) {
+        if (dx > 0 && dx > Math.abs(dy) * 1.15) edgeBack.axis = "x";
+        else { edgeBack.active = false; edgeBack.source = null; edgeBack.id = null; edgeIndReset(); return false; } // 세로 스크롤·왼쪽 이동은 양보
+      }
+      if (edgeBack.axis !== "x") return false;
+      edgeBack.dragging = true;
+    }
+    if (ev && ev.cancelable) { try { ev.preventDefault(); } catch (e) {} } // 터치: 브라우저 가로채기/스크롤 즉시 차단
+    var ready = dx >= EDGE_DIST && dx > Math.abs(dy) * EDGE_SLOPE;
+    edgeBack.ready = ready;
+    edgeIndShow(dx, ready);
+    return true;
+  }
+  function edgeFinish(source, id, x, y, cancelled) {
+    if (!edgeBack.active) return;
+    if (edgeBack.source !== source) return;
+    if (id !== undefined && edgeBack.id !== undefined && id !== edgeBack.id) return;
+    var wasDragging = edgeBack.dragging;
+    var dx = (x !== undefined) ? x - edgeBack.startX : edgeBack.dx;
+    var dy = (y !== undefined) ? y - edgeBack.startY : edgeBack.dy;
+    var ready = edgeBack.ready || (dx >= EDGE_DIST && dx > Math.abs(dy) * EDGE_SLOPE);
+    edgeBack.active = false; edgeBack.dragging = false; edgeBack.axis = null; edgeBack.ready = false;
+    edgeBack.source = null; edgeBack.id = null; edgeBack.pointerId = null; edgeBack.touchId = null;
+    edgeIndReset();
+    if (!wasDragging) return;
+    var fire = !cancelled && (dx >= EDGE_DIST && dx > Math.abs(dy) * EDGE_SLOPE || ready);
+    if (!fire) return;
+    edgeBack.lastFired = Date.now();
+    edgeBack.suppressClick = true;
+    if (edgeBack.suppressTimer) clearTimeout(edgeBack.suppressTimer);
+    edgeBack.suppressTimer = setTimeout(function () { edgeBack.suppressClick = false; edgeBack.suppressTimer = null; }, 320);
+    edgeBackAction();
+  }
   function bindEdgeBack() {
+    /* v1.1.4 — 터치 전담 경로(touchmove passive:false) */
+    document.addEventListener("touchstart", function (ev) {
+      if (lock.visible) return;
+      if (ev.touches.length !== 1) return;
+      var t = (ev.changedTouches && ev.changedTouches[0]) || (ev.touches && ev.touches[0]);
+      if (!t) return;
+      if (t.clientX > EDGE_ZONE) return;
+      if (edgeInputTarget(ev.target)) return; // 입력칸 위 드래그는 커서 이동 우선
+      edgeBegin("touch", t.identifier, t.clientX, t.clientY);
+    }, { capture: true, passive: true });
+    window.addEventListener("touchmove", function (ev) {
+      if (!edgeBack.active || edgeBack.source !== "touch") return;
+      var t = touchById(ev.touches, edgeBack.id) || touchById(ev.changedTouches, edgeBack.id);
+      if (!t) return;
+      edgeMove(t.clientX, t.clientY, ev);
+    }, { passive: false });
+    var finishTouchEdge = function (ev, cancelled) {
+      if (!edgeBack.active || edgeBack.source !== "touch") return;
+      var t = touchById(ev.changedTouches, edgeBack.id);
+      edgeFinish("touch", edgeBack.id, t ? t.clientX : undefined, t ? t.clientY : undefined, cancelled);
+    };
+    window.addEventListener("touchend", function (ev) { finishTouchEdge(ev, false); }, { passive: true });
+    window.addEventListener("touchcancel", function (ev) { finishTouchEdge(ev, true); }, { passive: true });
+    /* 데스크톱 마우스 호환(pointer) — 터치 포인터는 touch 경로에서 전담해 중복 발동 0 */
     document.addEventListener("pointerdown", function (ev) {
+      if (ev.pointerType === "touch") return;
       if (lock.visible) return;
       if (ev.isPrimary === false) return;
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
       if (ev.clientX > EDGE_ZONE) return;
-      edgeBack.active = true; edgeBack.dragging = false; edgeBack.axis = null; edgeBack.ready = false;
-      edgeBack.pointerId = ev.pointerId; edgeBack.startX = ev.clientX; edgeBack.startY = ev.clientY;
-      edgeBack.dx = 0; edgeBack.dy = 0;
+      if (edgeInputTarget(ev.target)) return;
+      edgeBegin("pointer", ev.pointerId, ev.clientX, ev.clientY);
     }, true);
     window.addEventListener("pointermove", function (ev) {
-      if (!edgeBack.active || ev.pointerId !== edgeBack.pointerId) return;
-      var dx = ev.clientX - edgeBack.startX, dy = ev.clientY - edgeBack.startY;
-      edgeBack.dx = dx; edgeBack.dy = dy;
-      if (!edgeBack.dragging) {
-        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-        if (edgeBack.axis === null) {
-          if (dx > 0 && dx > Math.abs(dy) * 1.15) edgeBack.axis = "x";
-          else { edgeBack.active = false; edgeIndReset(); return; } // 세로 스크롤·왼쪽 이동은 양보
-        }
-        if (edgeBack.axis !== "x") return;
-        edgeBack.dragging = true;
-      }
-      if (ev.cancelable) { try { ev.preventDefault(); } catch (e) {} }
-      var ready = dx >= EDGE_DIST && dx > Math.abs(dy) * EDGE_SLOPE;
-      edgeBack.ready = ready;
-      edgeIndShow(dx, ready);
+      if (!edgeBack.active || edgeBack.source !== "pointer" || ev.pointerId !== edgeBack.id) return;
+      edgeMove(ev.clientX, ev.clientY, ev);
     }, { passive: false });
-    var finishEdge = function (ev, cancelled) {
-      if (!edgeBack.active) return;
-      if (ev && ev.pointerId !== undefined && edgeBack.pointerId !== undefined && ev.pointerId !== edgeBack.pointerId) return;
-      var wasDragging = edgeBack.dragging;
-      var dx = (ev && ev.clientX !== undefined) ? ev.clientX - edgeBack.startX : edgeBack.dx;
-      var dy = (ev && ev.clientY !== undefined) ? ev.clientY - edgeBack.startY : edgeBack.dy;
-      var ready = edgeBack.ready;
-      edgeBack.active = false; edgeBack.dragging = false; edgeBack.axis = null; edgeBack.ready = false;
-      edgeIndReset();
-      if (!wasDragging) return;
-      var fire = !cancelled && !!ev && ev.type === "pointerup" && (dx >= EDGE_DIST && dx > Math.abs(dy) * EDGE_SLOPE || ready);
-      if (!fire) return;
-      edgeBack.lastFired = Date.now();
-      edgeBack.suppressClick = true;
-      if (edgeBack.suppressTimer) clearTimeout(edgeBack.suppressTimer);
-      edgeBack.suppressTimer = setTimeout(function () { edgeBack.suppressClick = false; edgeBack.suppressTimer = null; }, 320);
-      edgeBackAction();
-    };
-    window.addEventListener("pointerup", function (ev) { finishEdge(ev, false); });
-    window.addEventListener("pointercancel", function (ev) { finishEdge(ev, true); });
+    window.addEventListener("pointerup", function (ev) {
+      if (!edgeBack.active || edgeBack.source !== "pointer" || ev.pointerId !== edgeBack.id) return;
+      edgeFinish("pointer", ev.pointerId, ev.clientX, ev.clientY, false);
+    });
+    window.addEventListener("pointercancel", function (ev) {
+      if (!edgeBack.active || edgeBack.source !== "pointer" || ev.pointerId !== edgeBack.id) return;
+      edgeFinish("pointer", ev.pointerId, ev.clientX, ev.clientY, true);
+    });
     /* 엣지 드래그 중 이미지·링크의 네이티브 드래그가 pointercancel을 내지 않도록 */
     document.addEventListener("dragstart", function (ev) { if (edgeBack.active || edgeBack.dragging) { ev.preventDefault(); ev.stopPropagation(); } }, true);
     window.addEventListener("click", function (ev) {
@@ -1800,19 +1858,24 @@
   }
 
   /* ============================================================
-     v1.1.1 — 쓸어내려 닫기(swipe-down to dismiss)
-     - 대상: 상세 시트(#detailSheet) · 작성/수정 모달(#composerSheet) · 캘린더 날짜 시트(#dayPanel)
+     v1.1.1 (v1.1.4 실기기 보강) — 쓸어내려 닫기(swipe-down to dismiss)
+     - 대상: 상세 시트(#detailSheet) · 작성/수정 모달(#composerSheet) · 캘린더 날짜 시트(#dayPanel) · AI 삽화(#aiSheet)
+     - v1.1.4: 터치는 touchstart / touchmove{passive:false} / touchend / touchcancel 로 전담(브라우저 스크롤·pointercancel 가로채기 차단),
+                데스크톱 마우스는 pointer 이벤트로 호환(터치 포인터 무시 → 중복 발동 0)
      - 핸들/헤더 영역은 어디서나, 본문 영역은 scrollTop <= 0 일 때만 아래로 당겨 닫기 시작
+     - 본문 scrollTop <= 0에서 아래로 당기는 순간(dy > 0 && dy > |dx| * 1.15) touchmove preventDefault → 오버스크롤 차단
      - 손가락을 따라 실시간 translateY(dy) + 백드롭 투명도 비례 감소
-     - dy >= 90px 또는 빠른 아래 플릭 → 부드럽게 내려가며 닫힘, 아니면 스프링처럼 원위치
+     - dy >= 80px 또는 빠른 아래 플릭(vy >= 0.45 px/ms && dy >= 28px) → 부드럽게 내려가며 닫힘, 아니면 스프링처럼 원위치
      - 작성/수정 모달은 닫힘도 flushComposerOnExit() 경로 → 0ms 즉시 자동 저장
-     - 좌측 엣지 스와이프(startX <= 28)와 분리: startX > 28 && dy > |dx| * 1.2
+     - 좌측 엣지 스와이프(startX <= EDGE_ZONE=48)와 분리: startX > EDGE_ZONE && dy > |dx| * 1.15
      ============================================================ */
-  var SWIPE_CLOSE_DIST = 90;
-  var SWIPE_CLOSE_VEL = 0.55; // px/ms — 빠른 아래 플릭
+  var SWIPE_CLOSE_DIST = 80;
+  var SWIPE_CLOSE_VEL = 0.45; // px/ms — 빠른 아래 플릭
+  var SWIPE_CLOSE_FLICK_DIST = 28; // 빠른 플릭 최소 이동
   var swipeClose = null;
   var swipeSuppressClick = false, swipeSuppressTimer = null;
   var swipeAnimTimer = null;
+  function swipeNow() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
 
   function swipeTargetOf(target) {
     if (lock.visible) return null;
@@ -1824,22 +1887,25 @@
       return { key: "ai", sheet: $("#aiSheet"), scroller: $("#aiSheet .ai-scroll"), backdrop: aiRootEl.querySelector(".modal-backdrop"), close: function () { closeAiIllustration("swipe-down"); }, head: ".ai-head" };
     }
     if (detailRoot && !detailRoot.hidden && el.closest("#detailSheet")) {
-      return { key: "detail", sheet: $("#detailSheet"), scroller: $("#detailSheet .detail-scroll"), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); } };
+      return { key: "detail", sheet: $("#detailSheet"), scroller: $("#detailSheet .detail-scroll"), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); }, head: ".detail-topbar" };
     }
     if (compRoot && !compRoot.hidden && el.closest("#composerSheet")) {
-      return { key: "composer", sheet: $("#composerSheet"), scroller: $("#composerSheet .comp-scroll"), backdrop: compRoot.querySelector(".modal-backdrop"), close: function () { flushComposerOnExit("swipe-down"); } };
+      return { key: "composer", sheet: $("#composerSheet"), scroller: $("#composerSheet .comp-scroll"), backdrop: compRoot.querySelector(".modal-backdrop"), close: function () { flushComposerOnExit("swipe-down"); }, head: ".comp-head" };
     }
     if (state.dayPanelOpen && dayPanel && el.closest("#dayPanel") && getComputedStyle(dayPanel).position === "fixed") {
-      return { key: "day", sheet: dayPanel, scroller: dayPanel, backdrop: $("#dayBackdrop"), close: function () { closeDayPanel(); }, head: "#dayGrip, .dp-head" };
+      return { key: "day", sheet: dayPanel, scroller: dayPanel, backdrop: $("#dayBackdrop"), close: function () { closeDayPanel(); }, head: ".dp-head" };
     }
     return null;
   }
-  function swipeCanStart(ev, ctx) {
-    var t = ev.target;
+  function swipeInHead(t, ctx) {
+    if (t.closest(".sheet-grip, #dayGrip")) return true; // 모든 시트는 손잡이를 잡고 내리는 드래그를 항상 허용
+    return !!(ctx.head && t.closest(ctx.head));
+  }
+  function swipeCanStart(t, ctx) {
     if (!t || !t.closest) return false;
     if (t.closest("input, textarea, select, [contenteditable='true'], [data-no-swipe]")) return false;
     if (t.closest(".detail-actions-bottom, .detail-topbar .dt-actions, .ai-actions")) return false; // 하단 버튼줄·상단 수정/삭제 버튼은 드래그 시작 제외
-    if (t.closest(ctx.head || ".sheet-grip, .detail-topbar, .comp-head")) return true; // 헤더/핸들은 어디서나
+    if (swipeInHead(t, ctx)) return true; // 헤더/핸들은 어디서나
     return !!ctx.scroller && ctx.scroller.scrollTop <= 0;
   }
   function swipeResetStyles(s) {
@@ -1866,15 +1932,60 @@
     if (swipeSuppressTimer) clearTimeout(swipeSuppressTimer);
     swipeSuppressTimer = setTimeout(function () { swipeSuppressClick = false; swipeSuppressTimer = null; }, 350);
   }
-  function swipeFinish(ev, cancelled) {
+  function swipeBegin(source, id, x, y, target) {
+    if (lock.visible) return;
+    if (x <= EDGE_ZONE) return; // 좌측 엣지 스와이프에 양보
+    if (swipeClose) return;
+    var ctx = swipeTargetOf(target);
+    if (!ctx) return;
+    if (!swipeCanStart(target, ctx)) return;
+    var now = swipeNow();
+    swipeClose = {
+      source: source, id: id, key: ctx.key, sheet: ctx.sheet, scroller: ctx.scroller, backdrop: ctx.backdrop, close: ctx.close,
+      fromHead: swipeInHead(target, ctx),
+      startX: x, startY: y, lastY: y, lastT: now, startT: now,
+      dy: 0, vy: 0, dragging: false, axis: null, started: false
+    };
+  }
+  function swipeMove(x, y, ev) {
+    var s = swipeClose; if (!s) return false;
+    var dx = x - s.startX, dy = y - s.startY;
+    if (!s.dragging) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return false;
+      if (s.axis === null) {
+        // 아래로 향하는 세로 우세만: dy > 0 && dy > |dx| * 1.15
+        if (dy > 0 && dy > Math.abs(dx) * 1.15) s.axis = "y";
+        else { swipeClose = null; return false; } // 위로 스크롤·가로 이동은 정상 동작에 양보
+      }
+      if (s.axis !== "y") return false;
+      if (!s.fromHead && s.scroller && s.scroller.scrollTop > 0) { swipeClose = null; return false; } // 스크롤된 본문은 정상 스크롤 우선
+      s.dragging = true;
+      s.lastY = y; s.lastT = swipeNow();
+    }
+    // 본문 최상단(scrollTop <= 0)에서 아래로 당김 → 브라우저 스크롤/오버스크롤 가로채기 차단
+    if (!s.fromHead && s.scroller && s.scroller.scrollTop > 0) { swipeClose = null; swipeResetStyles(s); return false; }
+    if (ev && ev.cancelable) { try { ev.preventDefault(); } catch (e) {} }
+    if (dy < 0) dy = 0;
+    s.dy = dy;
+    var now = swipeNow(), dt = now - s.lastT;
+    if (dt > 0) {
+      var inst = (y - s.lastY) / dt;
+      s.vy = s.vy ? (s.vy * 0.5 + inst * 0.5) : inst;
+      s.lastY = y; s.lastT = now;
+    }
+    swipeApplyDrag(s, dy);
+    return true;
+  }
+  function swipeFinish(source, id, cancelled) {
     var s = swipeClose; if (!s) return;
-    if (ev && ev.pointerId !== undefined && ev.pointerId !== s.pointerId) return;
+    if (source !== s.source) return;
+    if (id !== undefined && s.id !== undefined && id !== s.id) return;
     swipeClose = null;
     if (!s.dragging) return;
     var dy = s.dy || 0;
-    var idle = Date.now() - s.lastT > 120;
-    var vy = idle ? 0 : s.vy;
-    var shouldClose = !cancelled && (dy >= SWIPE_CLOSE_DIST || (vy >= SWIPE_CLOSE_VEL && dy >= 32));
+    var idle = swipeNow() - s.lastT > 120;
+    var vy = (cancelled || idle) ? 0 : s.vy;
+    var shouldClose = !cancelled && (dy >= SWIPE_CLOSE_DIST || (vy >= SWIPE_CLOSE_VEL && dy >= SWIPE_CLOSE_FLICK_DIST));
     swipeSuppressNextClick();
     if (shouldClose) {
       var h = s.sheet.getBoundingClientRect().height || 400;
@@ -1899,48 +2010,55 @@
     }
   }
   function bindSwipeDismiss() {
+    /* v1.1.4 — 터치 전담 경로: touchstart / touchmove{passive:false} / touchend / touchcancel */
+    document.addEventListener("touchstart", function (ev) {
+      if (lock.visible) return;
+      if (ev.touches.length !== 1) return;
+      var t = (ev.changedTouches && ev.changedTouches[0]) || (ev.touches && ev.touches[0]);
+      if (!t) return;
+      if (swipeClose) return;
+      swipeBegin("touch", t.identifier, t.clientX, t.clientY, ev.target);
+    }, { capture: true, passive: true });
+    window.addEventListener("touchmove", function (ev) {
+      var s = swipeClose;
+      if (!s || s.source !== "touch") return;
+      var t = touchById(ev.touches, s.id) || touchById(ev.changedTouches, s.id);
+      if (!t) return;
+      swipeMove(t.clientX, t.clientY, ev);
+    }, { passive: false });
+    var finishTouchSwipe = function (ev, cancelled) {
+      var s = swipeClose;
+      if (!s || s.source !== "touch") return;
+      var t = touchById(ev.changedTouches, s.id);
+      if (t && s.dragging) { var dy = t.clientY - s.startY; if (dy > (s.dy || 0)) s.dy = Math.max(0, dy); }
+      swipeFinish("touch", s.id, cancelled);
+    };
+    window.addEventListener("touchend", function (ev) { finishTouchSwipe(ev, false); }, { passive: true });
+    window.addEventListener("touchcancel", function (ev) { finishTouchSwipe(ev, true); }, { passive: true });
+    /* 데스크톱 마우스 호환(pointer) — 터치 포인터는 touch 경로에서 전담해 중복 발동 0 */
     document.addEventListener("pointerdown", function (ev) {
+      if (ev.pointerType === "touch") return;
       if (lock.visible) return;
       if (ev.isPrimary === false) return;
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
-      if (ev.clientX <= EDGE_ZONE) return; // 좌측 엣지 스와이프에 양보
       if (swipeClose) return;
-      var ctx = swipeTargetOf(ev.target);
-      if (!ctx) return;
-      if (!swipeCanStart(ev, ctx)) return;
-      swipeClose = {
-        key: ctx.key, sheet: ctx.sheet, scroller: ctx.scroller, backdrop: ctx.backdrop, close: ctx.close,
-        pointerId: ev.pointerId, startX: ev.clientX, startY: ev.clientY, lastY: ev.clientY, lastT: Date.now(), startT: Date.now(),
-        dy: 0, vy: 0, dragging: false, axis: null, started: false
-      };
+      swipeBegin("pointer", ev.pointerId, ev.clientX, ev.clientY, ev.target);
     }, true);
     window.addEventListener("pointermove", function (ev) {
-      var s = swipeClose; if (!s || ev.pointerId !== s.pointerId) return;
-      var dx = ev.clientX - s.startX, dy = ev.clientY - s.startY;
-      if (!s.dragging) {
-        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-        if (s.axis === null) {
-          // 아래로 향하는 세로 우세만: dy > 0 && dy > |dx| * 1.2
-          if (dy > 0 && dy > Math.abs(dx) * 1.2) s.axis = "y";
-          else { swipeClose = null; return; }
-        }
-        if (s.axis !== "y") return;
-        s.dragging = true;
-        s.lastY = ev.clientY; s.lastT = Date.now();
-      }
-      if (ev.cancelable) { try { ev.preventDefault(); } catch (e) {} }
-      if (dy < 0) dy = 0;
-      s.dy = dy;
-      var now = Date.now(), dt = now - s.lastT;
-      if (dt > 0) {
-        var inst = (ev.clientY - s.lastY) / dt;
-        s.vy = s.vy ? (s.vy * 0.5 + inst * 0.5) : inst;
-        s.lastY = ev.clientY; s.lastT = now;
-      }
-      swipeApplyDrag(s, dy);
+      var s = swipeClose;
+      if (!s || s.source !== "pointer" || ev.pointerId !== s.id) return;
+      swipeMove(ev.clientX, ev.clientY, ev);
     }, { passive: false });
-    window.addEventListener("pointerup", function (ev) { swipeFinish(ev, false); });
-    window.addEventListener("pointercancel", function (ev) { swipeFinish(ev, true); });
+    window.addEventListener("pointerup", function (ev) {
+      var s = swipeClose;
+      if (!s || s.source !== "pointer" || ev.pointerId !== s.id) return;
+      swipeFinish("pointer", ev.pointerId, false);
+    });
+    window.addEventListener("pointercancel", function (ev) {
+      var s = swipeClose;
+      if (!s || s.source !== "pointer" || ev.pointerId !== s.id) return;
+      swipeFinish("pointer", ev.pointerId, true);
+    });
     /* 드래그 후 따라오는 합성 클릭 1회만 막기 (탭은 그대로 통과) */
     window.addEventListener("click", function (ev) {
       if (!swipeSuppressClick) return;
@@ -1948,6 +2066,11 @@
       swipeSuppressClick = false;
       if (swipeSuppressTimer) { clearTimeout(swipeSuppressTimer); swipeSuppressTimer = null; }
     }, true);
+    /* 앱 전환·포커스 상실 시 진행 중 제스처 해제(상태 고착 방지) */
+    window.addEventListener("blur", function () {
+      if (swipeClose) { var s = swipeClose; swipeClose = null; try { swipeResetStyles(s); } catch (e) {} }
+      if (edgeBack.active) { edgeBack.active = false; edgeBack.dragging = false; edgeBack.source = null; edgeBack.id = null; edgeIndReset(); }
+    });
   }
 
   /* ---------- 상단/하단 내비게이션 ---------- */
@@ -2253,7 +2376,7 @@
     pager.addEventListener("pointerdown", function (ev) {
       if (calAnim.busy || calSwipe.dragging || calSwipe.active) return;
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
-      if (ev.clientX <= EDGE_ZONE) return; // v1.1.1 — 좌측 28px 엣지 뒤로가기 스와이프에 양보(충돌 0)
+      if (ev.clientX <= EDGE_ZONE) return; // v1.1.1 — 좌측 엣지 뒤로가기 스와이프에 양보(EDGE_ZONE 상수와 자동 연동 · v1.1.4 48px · 충돌 0)
       var track = $("#calTrack"); if (!track) return;
       calSwipe.active = true; calSwipe.dragging = false; calSwipe.axis = null;
       calSwipe.pointerId = ev.pointerId;
@@ -4638,9 +4761,34 @@
     })).then(function (assertion) { return !!assertion; }).catch(function () { return false; });
   }
 
+  /* v1.1.4 — 잠금 화면이 열리면 네이티브 지문인식 창을 버튼 없이 1회 자동 호출
+     - nativeBiometricAvailable()일 때만(브라우저 WebAuthn은 사용자 제스처 필수 → 자동 호출 안 하고 버튼 유지)
+     - 동일 잠금 세션에서 자동 호출은 딱 1회(lock.autoPrompted) — 취소/실패 후 자동 재호출 0, 버튼으로 재시도
+     - lock.busy(이미 지문 창이 떠 있는 중)이면 중복 호출 금지
+     - 백그라운드(document.hidden)에서 잠겼을 때는 호출하지 않고 visibilitychange 복귀 시 1회 자동 호출
+     - WebView가 완전히 그린 뒤(120ms) 호출해 포커스 준비 전 호출로 바로 취소되는 현상 방지 */
+  function clearLockAutoPrompt() {
+    if (lock.autoTimer) { clearTimeout(lock.autoTimer); lock.autoTimer = null; }
+  }
+  function scheduleAutoBiometric() {
+    if (lock.autoPrompted) return;
+    if (!state.prefs.lock.biometric) return;
+    if (!lock.visible) return;
+    if (lock.busy) return;
+    if (!nativeBiometricAvailable()) return;
+    if (document.hidden) return; // 백그라운드에서는 복귀(visibilitychange) 시 호출
+    lock.autoPrompted = true;
+    clearLockAutoPrompt();
+    lock.autoTimer = setTimeout(function () {
+      lock.autoTimer = null;
+      if (!lock.visible || lock.busy || document.hidden) return;
+      attemptUnlock("auto");
+    }, 120);
+  }
   function showLock(opts) {
     opts = opts || {};
-    lock.visible = true; lock.mode = opts.preview ? "preview" : "app"; lock.busy = false;
+    clearLockAutoPrompt();
+    lock.visible = true; lock.mode = opts.preview ? "preview" : "app"; lock.busy = false; lock.autoPrompted = false;
     var ov = $("#lockOverlay");
     ov.hidden = false;
     ov.classList.remove("shake");
@@ -4660,8 +4808,11 @@
     demoBtn.innerHTML = '지문으로 열기 <span>시안용 해제 버튼</span>';
     $("#lockLaterBtn").hidden = !opts.preview;
     lockBodyScroll(true);
+    scheduleAutoBiometric();
   }
   function hideLock() {
+    clearLockAutoPrompt();
+    lock.autoPrompted = false;
     lock.visible = false;
     $("#lockOverlay").hidden = true;
     lockBodyScroll(anyOverlayOpen());
@@ -4695,7 +4846,7 @@
     lock.busy = false;
     toast(msg, { type: "warn", icon: "fingerprint" });
   }
-  function attemptUnlock() {
+  function attemptUnlock(source) {
     if (lock.busy || !lock.visible) return;
     lock.busy = true;
     var fp = $("#lockFpBtn");
@@ -4752,6 +4903,7 @@
       if (diff >= ms) showLock({ preview: false });
     }
     lock.hiddenAt = null;
+    if (lock.visible) scheduleAutoBiometric(); // v1.1.4 — 백그라운드에서 잠긴 경우 포그라운드 복귀 시 1회 자동 지문 호출
   });
 
   /* ============================================================
@@ -5176,10 +5328,41 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
 
-  /* 오프라인 PWA: 서비스워커 등록 (실패해도 조용히 무시) */
+  /* 오프라인 PWA: 서비스워커 등록 (실패해도 조용히 무시)
+     v1.1.4 — updateViaCache:"none" + reg.update() 로 새 sw.js 즉시 확인,
+              기존 SW → 새 SW 로 교체(controllerchange)된 경우에만 1회 안전하게 자동 새로고침
+              (최초 설치·clients.claim 은 무시 · 작성 모달(state.editor) 열려 있으면 새로고침 보류 · swReloaded 로 무한 리로드 방지) */
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
-      try { navigator.serviceWorker.register("./sw.js").catch(function () {}); } catch (e) {}
+      var swReloaded = false;
+      var hadController = !!navigator.serviceWorker.controller;
+      try {
+        navigator.serviceWorker.addEventListener("controllerchange", function () {
+          if (!hadController) return; // 최초 등록/첫 claim 은 새로고침 불필요
+          if (swReloaded) return;
+          if (state.editor) return; // 작성 중 입력 유실 방지 — 다음 실행에 새 버전으로 열림
+          swReloaded = true;
+          try { location.reload(); } catch (e) {}
+        });
+      } catch (e) {}
+      try {
+        navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(function (reg) {
+          try { reg.update(); } catch (e) {}
+          var activateWaiting = function () {
+            if (reg.waiting) { try { reg.waiting.postMessage({ type: "SKIP_WAITING" }); } catch (e) {} }
+          };
+          activateWaiting();
+          try {
+            reg.addEventListener("updatefound", function () {
+              var nw = reg.installing;
+              if (!nw) return;
+              nw.addEventListener("statechange", function () {
+                if (nw.state === "installed" && navigator.serviceWorker.controller) activateWaiting();
+              });
+            });
+          } catch (e) {}
+        }).catch(function () {});
+      } catch (e) {}
     });
   }
 
@@ -5207,12 +5390,14 @@
     cloudApi: { push: cloudPush, pull: pullFromCloud, syncNow: manualCloudSync, bulkUpload: cloudBulkUpload, pendingDeletes: cloudPendingDeletes, queueDelete: cloudQueueDelete, writeMeta: writeCloudMeta },
     r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload },
     biometric: { nativeAvailable: nativeBiometricAvailable, requestNative: requestNativeBiometric, webAuthnPlatformAvailable: webAuthnPlatformAvailable },
+    lockApi: { state: lock, showLock: showLock, hideLock: hideLock, attemptUnlock: attemptUnlock, scheduleAuto: scheduleAutoBiometric },
     importApi: { merge: mergeImported, parse: parseDayOnePayload },
     setListLimit: function (n) { state.listLimit = Math.max(LIST_PAGE_SIZE, Number(n) || LIST_PAGE_SIZE); renderListContainer(); },
     // v1.1.1 진단 훅
     themeApi: { set: setTheme, resolved: resolvedTheme, current: function () { return state.prefs.theme; } },
     fontApi: { get: function () { return state.fontScale; }, set: setFontScale, step: stepFontScale },
     edgeApi: { action: edgeBackAction, tabHistory: function () { return tabHistory.slice(); }, state: edgeBack, zone: EDGE_ZONE, dist: EDGE_DIST, slope: EDGE_SLOPE, flushComposer: flushComposerOnExit },
+    swipeApi: { dist: SWIPE_CLOSE_DIST, vel: SWIPE_CLOSE_VEL, flickDist: SWIPE_CLOSE_FLICK_DIST, zone: EDGE_ZONE, state: function () { return swipeClose ? { source: swipeClose.source, key: swipeClose.key, dragging: swipeClose.dragging, dy: swipeClose.dy, vy: swipeClose.vy, startX: swipeClose.startX, startY: swipeClose.startY, fromHead: swipeClose.fromHead } : null; } },
     monthlyApi: { get: function () { return deepCopy(state.monthly); }, due: monthlyBackupDue, run: maybeRunMonthlyBackup, setEnabled: setMonthlyEnabled, file: MONTHLY_BACKUP_FILE },
     // v1.1.3(asset) AI 삽화 진단 훅
     aiApi: {

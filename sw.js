@@ -1,16 +1,17 @@
-/* 데이로그(DayLog) v1.1.1 (asset r2) — 오프라인 PWA 서비스워커
- * 앱 셸 + 로컬 샘플 사진 + r2-client.js를 캐시해서 인터넷 없이도 100% 열린다.
- * (Firebase SDK·Worker 통신은 외부 출처이므로 캐시하지 않는다 — 오프라인에서도 앱은 로컬/샘플 모드로 열린다.)
+/* 데이로그(DayLog) v1.1.4 — 오프라인 PWA 서비스워커
+ * v1.1.4: 앱 셸(index.html·app.js·styles.css·r2-client.js·manifest = HTML/JS/CSS/webmanifest·navigate)은
+ *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
+ *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.1.3";
+const CACHE = "daylog-v1.1.4";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.1.3",
+  "./styles.css?v=1.1.4",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.1.3",
-  "./app.js?v=1.1.3",
+  "./r2-client.js?v=1.1.4",
+  "./app.js?v=1.1.4",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",
@@ -20,6 +21,57 @@ const CORE = [
   "./assets/p11.jpg", "./assets/p12.jpg", "./assets/p13.jpg", "./assets/p14.jpg", "./assets/p15.jpg",
   "./assets/p16.jpg", "./assets/p17.jpg", "./assets/p18.jpg", "./assets/p19.jpg"
 ];
+
+/* 이미지·아이콘·폰트 같은 정적 미디어만 Cache-First (그 외 HTML/JS/CSS/manifest/navigate 는 Network-First) */
+function isMediaRequest(req, url) {
+  if (req && req.destination === "image") return true;
+  return /\.(?:png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf)$/i.test(url.pathname);
+}
+/* 정확한 캐시 조회(저장은 요청 URL 그대로) → 없으면 구·신 쿼리 차이를 무시하고 폴백 */
+async function cacheLookup(cache, req) {
+  let hit = null;
+  try { hit = await cache.match(req); } catch (e) {}
+  if (hit) return hit;
+  try { hit = await cache.match(req, { ignoreSearch: true }); } catch (e) {}
+  return hit || null;
+}
+
+async function networkFirst(req) {
+  const cache = await caches.open(CACHE);
+  try {
+    const res = await fetch(req, { cache: "no-store" });
+    if (res && res.ok) {
+      try { await cache.put(req, res.clone()); } catch (e) {}
+      return res;
+    }
+    const hit = await cacheLookup(cache, req);
+    if (hit) return hit;
+    return res;
+  } catch (e) {
+    const hit = await cacheLookup(cache, req);
+    if (hit) return hit;
+    if (req.mode === "navigate") {
+      const shell = (await cacheLookup(cache, new Request("./index.html"))) || null;
+      if (shell) return shell;
+    }
+    return new Response("offline", { status: 503, statusText: "offline" });
+  }
+}
+
+async function cacheFirst(req) {
+  const cache = await caches.open(CACHE);
+  const hit = await cacheLookup(cache, req);
+  if (hit) return hit;
+  try {
+    const res = await fetch(req);
+    if (res && res.ok) {
+      try { await cache.put(req, res.clone()); } catch (e) {}
+    }
+    return res;
+  } catch (e) {
+    return new Response("offline", { status: 503, statusText: "offline" });
+  }
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -33,21 +85,19 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") { try { self.skipWaiting(); } catch (e) {} }
+});
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((hit) => {
-      if (hit) return hit;
-      return fetch(req).then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
-        }
-        return res;
-      }).catch(() => caches.match("./index.html"));
-    })
-  );
+  if (isMediaRequest(req, url)) {
+    event.respondWith(cacheFirst(req));
+    return;
+  }
+  /* v1.1.4 — HTML·JS·CSS·manifest·navigate(앱 셸)는 Network-First: 배포 즉시 새 버전 반영 */
+  event.respondWith(networkFirst(req));
 });
