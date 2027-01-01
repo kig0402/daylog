@@ -10,7 +10,19 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon-192.png" />
-  <link rel="stylesheet" href="styles.css?v=1.1.0" />
+  <script>
+    /* v1.1.1 — 첫 페인트 전에 저장된 테마(시스템 자동 포함)와 글자 크기를 먼저 적용해 깜빡임을 막아요 */
+    (function () { try {
+      var p = JSON.parse(localStorage.getItem("daylog.prefs.v1") || "null") || {};
+      var chosen = p.themeMigrated === "v111" && (p.theme === "light" || p.theme === "dark") ? p.theme : "auto";
+      var th = chosen !== "auto" ? chosen
+        : ((window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light");
+      document.documentElement.dataset.theme = th;
+      var fs = parseFloat(localStorage.getItem("daylog.fontScale.v1"));
+      if (isFinite(fs) && fs >= 80 && fs <= 130) document.documentElement.style.setProperty("--font-scale", (fs / 100).toFixed(2));
+    } catch (e) {} })();
+  </script>
+  <link rel="stylesheet" href="styles.css?v=1.1.1" />
   <!-- Firebase compat SDK 10.14.1 — 하루투두(harutodo-bf5c7)와 같은 프로젝트·같은 버전(지연 로드, 오프라인에서는 실패해도 앱은 그대로 동작) -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" defer></script>
@@ -90,7 +102,6 @@
       </div>
       <div class="tb-actions">
         <button class="icon-btn" id="tbSearchBtn" aria-label="검색"><svg class="ic"><use href="#i-search"/></svg></button>
-        <button class="icon-btn" id="tbThemeBtn" aria-label="라이트·다크 전환"><svg class="ic"><use href="#i-moon"/></svg></button>
         <button class="icon-btn" id="tbLockBtn" aria-label="잠금 화면"><svg class="ic"><use href="#i-lock"/></svg></button>
       </div>
     </header>
@@ -256,6 +267,9 @@
     </div>
   </div>
 
+  <!-- v1.1.1 좌측 엣지 스와이프 뒤로가기 인디케이터 -->
+  <div class="edge-back-ind" id="edgeBackInd" aria-hidden="true"><svg class="ic"><use href="#i-chev-left"/></svg></div>
+
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <input type="file" id="dayoneFile" accept=".json,application/json" hidden />
@@ -263,7 +277,7 @@
 
   <script src="sample-data.js"></script>
   <script src="samples/dayone-sample.js"></script>
-  <script src="r2-client.js?v=1.1.0"></script>
-  <script src="app.js?v=1.1.0"></script>
+  <script src="r2-client.js?v=1.1.1"></script>
+  <script src="app.js?v=1.1.1"></script>
 </body>
 </html>

@@ -1,9 +1,9 @@
-# 📓 데이로그 (DayLog) v1.1.0 — Firebase 실연동 · 대용량 최적화 · R2 Worker 템플릿
+# 📓 데이로그 (DayLog) v1.1.1 — 화면 설정(시스템 자동·글자 크기) · 월간 자동 백업 · 엣지 스와이프 뒤로가기
 
 > Day One의 차분한 저널 감성을 바탕에 두고 **‘과거의 오늘’**·**사진이 꽉 찬 캘린더**·**기상청 날씨 스냅샷**·**3패널 스와이프 캘린더**·**전체 일기 PDF 내보내기**·**지문 잠금**·**Cloudflare R2 사진 보관**·**Day One JSON 이사 마법사**를 담은 정적 PWA입니다.
 > 빌드 도구 없이 정적 HTML/CSS/JS로 동작하며, 오프라인에서도 100% 열립니다.
 
-- **버전/상태**: **v1.1.0** — 하루투두 계정 Firebase(`harutodo-bf5c7`) **실연동** + IndexedDB 캐시 + 3,032편+ 대용량 최적화 + Android `BiometricPrompt` 브리지 + R2 Presigned Worker 템플릿
+- **버전/상태**: **v1.1.1** — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130% 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장**
 - **공개 배포**: https://kig0402.github.io/daylog/ · 저장소: https://github.com/kig0402/daylog (GitHub Pages · `main` 루트 · HTTPS)
 - **실행**: `python3 -m http.server 8080` 후 `http://localhost:8080/` (또는 아무 정적 서버)
 - **v1.0.1 기능 100% 유지**: 기상청 날씨·일기별 스냅샷, 3패널 캘린더 스와이프, PDF 인쇄 미리보기(`window.print()` → PDF 저장), 휴지통 30일, 잠금 화면, Day One JSON 이사 마법사, JSON/ZIP/Markdown 내보내기
@@ -15,7 +15,7 @@
 ```
 daylog/
 ├── index.html                  # 앱 셸(4탭 · 3패널 캘린더 · PDF 미리보기 · 잠금 화면 · 아이콘 스프라이트 · Firebase compat SDK 10.14.1 로드)
-├── styles.css                  # 디자인 시스템(라이트/다크, 모바일 390 / PC 1280) + @media print + v1.1.0 계정/R2/진행률 스타일
+├── styles.css                  # 디자인 시스템(라이트/다크, 모바일 390 / PC 1280) + @media print + v1.1.0 계정/R2/진행률 + v1.1.1 --font-scale·화면 카드·엣지 인디케이터 스타일
 ├── app.js                      # 상태·렌더링·상호작용 + IndexedDB 캐시 + Firebase 실연동 + DayLogNative 브리지 + 배치 가져오기
 ├── r2-client.js                # Cloudflare R2 Presigned PUT/GET 클라이언트 (Worker URL은 localStorage에만)
 ├── cloudflare-worker/
@@ -29,19 +29,31 @@ daylog/
 ├── assets/p01.jpg ~ p19.jpg    # 오프라인 포스트카드 사진 19장
 ├── icon.svg · icon-192.png · icon-512.png
 ├── manifest.webmanifest        # PWA 매니페스트
-├── sw.js                       # 서비스워커 (daylog-v1.1.0, 앱 셸 30개 캐시)
+├── sw.js                       # 서비스워커 (daylog-v1.1.1, 앱 셸 30개 캐시)
 ├── README.md                   # 이 문서
 └── tools/                      # 로컬 검증 전용 (.gitignore로 저장소 제외)
     ├── harness.mjs             # 로컬 서버 + Playwright 오프라인 컨텍스트 하네스
-    ├── verify.mjs              # v1.0.1 회귀 132체크 (v1.1.0에서도 132/132 PASS)
+    ├── verify.mjs              # v1.0.1 회귀 132체크 (v1.1.1에서도 132/132 PASS · 테마 토글 경로만 설정 › 화면으로 갱신)
     ├── verify-v110.mjs         # v1.1.0 신규 66체크 (IndexedDB·Firebase 목·3,032편·브리지·R2)
+    ├── verify-v111.mjs         # v1.1.1 신규 109체크 (화면 설정·월간 백업·엣지 스와이프·이탈 즉시 자동 저장)
     ├── firebase-mock.js        # 오프라인 Firebase compat 목 (실제 Firebase 무연결)
     ├── test-worker.mjs         # Cloudflare Worker 단위 테스트 17체크 (SigV4 독립 대조 포함)
-    ├── verify-report.json / verify-v110-report.json / worker-test-report.json
+    ├── verify-report.json / verify-v110-report.json / verify-v111-report.json / worker-test-report.json
     ├── offline-sw.mjs          # 서비스워커 오프라인 동작 확인
     ├── live-smoke.mjs          # 라이브 URL 스모크 체크
     ├── gen_images.py · previews*.mjs · compose_previews*.py · shot.mjs · pdf_text.py
 ```
+
+## 1.5 v1.1.1 핵심 — 화면 설정 · 월간 자동 백업 · 뒤로가기 자동 저장
+
+- **설정 › 화면 카드** (설정·백업 첫 섹션)
+  - **화면 테마**: `시스템 자동`(기본) / `라이트` / `다크` 3단 세그먼트 · 상단 헤더의 🌙 토글 제거(검색·잠금만 유지)
+  - `window.matchMedia('(prefers-color-scheme: dark)')` `change` 리스너로 폰 주간/야간 변경 시 앱 테마·`meta[theme-color]`·`DayLogNative.setSystemTheme()` 실시간 자동 전환 (v1.1.0에서 저장된 테마는 1회만 시스템 자동으로 마이그레이션)
+  - **글자 크기 게이지**: `−` / 슬라이더 / `+`, **80%~130% · 5% 단위 · 기본 100%**, `:root --font-scale`로 모든 글자 크기(`calc(Npx * var(--font-scale))`) 확대·축소, `localStorage daylog.fontScale.v1` 영구 저장, PDF 종이(`#pdfPaper`)는 고정 100%
+- **글자 밀림 근본 수정**: `.section-title`을 `flex-direction: column; align-items: flex-start; gap: 3px`로 세로 스택 + `h2 white-space: nowrap` → `저장 / 소`·`계정 · / 동기화` 낱글자 줄바꿈 0건. R2 카드 수치 카드는 `minmax(calc(130px * var(--font-scale)), 1fr)`로 큰 글자에서 자동 1열, 칩·헤더 줄바꿈, PC 계정 입력칸 그리드 넘침도 0으로 수정
+- **매월 1일 자동 백업** (`설정·백업 › 백업 & 이사`): 스위치 ON/OFF(`localStorage daylog.monthlyBackup.v1`), 매달 처음 앱을 열 때(그 달 미백업 상태) 일기 전체를 **`daylog-latest-backup.json`**으로 1회 자동 다운로드(`lastMonthlyBackupYM`으로 같은 달 중복 방지 · 빈 일기장 0편이면 생략). 완료 토스트의 **[PDF 백업도 열기]** 원탭 버튼으로 PDF 인쇄 미리보기를 열고, *무인 자동 PDF·고정 파일명 덮어쓰기는 앱 네이티브 업데이트(versionCode 3)가 필요*하다고 카드에 안내
+- **좌측 엣지 스와이프 뒤로가기**: `startX <= 28px`에서 오른쪽으로 `dx >= 65px` + 수평 우세(`dx > |dy| * 1.4`)이면 발동. 드래그 중 왼쪽 끝에 반투명 원형 `‹` 인디케이터가 따라 나오고 임계값 통과 시 강조. 우선순위: 확인창 → PDF 미리보기 → 날씨 보정 패널 → 작성/수정 모달 → 상세 → 휴지통 → 캘린더 날짜 시트 → 직전 탭(`tabHistory`) → 목록 탭. 지문 잠금 화면에서는 무시, 캘린더 3패널 스와이프는 `startX > 28px`에서만 시작해 충돌 0
+- **이탈 시 0ms 즉시 자동 저장**: 작성/수정 모달에서 엣지 스와이프 · 바깥 여백(배경) 터치 · ESC · Android 뒤로가기(`popstate` 가드) · `visibilitychange` · `pagehide`로 나갈 때 2초 자동저장을 기다리지 않고 즉시 저장. 새 글은 제목·본문·위치·사진·태그 중 하나라도 있으면 **일기로 즉시 저장**(빈 글은 생성 0, 토스트 `작성 중인 글을 자동 저장했어요`), 수정 글은 **직전 원본을 `revs` 스냅샷에 먼저 보관**한 뒤 변경 내용을 즉시 저장(`변경 내용을 자동 저장했어요`)하고 IndexedDB까지 플러시
 
 ## 2. v1.1.0 핵심 — Firebase 실연동 (하루투두 계정 그대로)
 
@@ -139,8 +151,9 @@ window.onDayLogBiometricResult(ok: boolean, err?: string)
 |---|---|---|
 | `tools/verify.mjs` (v1.0.1 회귀) | **132 / 132 PASS** | 목록·캘린더·추억·작성/수정/삭제/리비전/임시저장·설정·잠금·백업·Day One 병합·JSON/ZIP/MD·PC 레이아웃 + 날씨(D1~D23, K1~K12) + 3패널 스와이프 + PDF(F1~F14, 실제 A4 PDF 텍스트 추출) |
 | `tools/verify-v110.mjs` (v1.1.0 신규) | **66 / 66 PASS** | V1~V7 IndexedDB 마이그레이션·영속성 / F1~F24 Firebase 목 실연동(샘플 분리·merge·rev·충돌 리비전·빈 상태 가드·소프트/영구 삭제·로그아웃/재로그인) / B1~B13 3,032편 파싱·진행률·writeBatch 450×7·더 보기·렌더 성능·새로고침 복원·재업로드 0 / B14~B16 500편 배치 실패 재시도 / N1~N6 DayLogNative 브리지 성공·실패·재시도 / R1~R10 R2 Worker URL·health·Presigned PUT/GET·캐시·토큰/키 거부·로컬 폴백 |
+| `tools/verify-v111.mjs` (v1.1.1 신규) | **109 / 109 PASS** | S1~S7 버전·정적 / T1~T17 테마 시스템 자동·실시간 전환·상태바·마이그레이션·첫 페인트 / F1~F11 글자 크기 게이지 80~130%·저장·넘침 / H1~H10 섹션 헤더 낱글자 0건(100%·130%·22px·PC) / M1~M14 매월 1일 자동 백업(1회 다운로드·중복 0·[PDF 백업도 열기]·빈 일기장 가드) / E1~E25 좌측 엣지 스와이프(인디케이터·우선순위·tabHistory·캘린더 비충돌·잠금 차단) / A1~A22 이탈 즉시 자동 저장(엣지·배경 터치·ESC·pagehide·visibilitychange·popstate·새 글/수정/빈 글·새로고침 보존) |
 | `tools/test-worker.mjs` | **17 / 17 PASS** | `/health` · 무토큰 401 · PUT/GET Presign(SigV4 **독립 계산 서명 일치**) · 5분 만료 상한 · uid 폴더 이탈 403 · 잘못된 키 400 · 만료/aud/iss/서명 변조 401 · JWK 캐시 · CORS · 환경변수 누락 500 · ALLOWED_UIDS · 404 |
-| `tools/offline-sw.mjs` | PASS | 서비스워커 `daylog-v1.1.0` 캐시(30개) → 네트워크 차단 후 새로고침 → 18편·썸네일 정상 |
+| `tools/offline-sw.mjs` | PASS | 서비스워커 `daylog-v1.1.1` 캐시(30개) → 네트워크 차단 후 새로고침 → 18편·썸네일 정상 |
 | 오류·넘침 | 0 | pageerror 0 · 콘솔 에러 0(외부 날씨 API·gstatic Firebase SDK는 오프라인 목에서 차단되어 생기는 브라우저 네트워크 로그만 하네스에서 제외) · 가로 넘침 0px(모바일/PC·신규 카드·3,032편 목록 포함) |
 
 > 실제 사용자 Firebase 데이터(`haru_users/{uid}`)에는 테스트 쓰기/삭제를 하지 않았습니다. 모든 Firebase 연동 검증은 `tools/firebase-mock.js`(localStorage 기반 가짜 Firestore/Auth) + 정적 코드 검증으로만 진행했습니다. Worker는 Node WebCrypto로 오프라인 단위 검증했습니다.

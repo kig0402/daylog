@@ -1,5 +1,5 @@
 /* ============================================================
-   데이로그(DayLog) v1.1.0 — app.js
+   데이로그(DayLog) v1.1.1 — app.js
    - 4탭(목록/캘린더/추억/설정·백업) · 작성/상세/휴지통 · 라이트/다크
    - v1.0.1: 기상청(KMA) 날씨 연동·일기별 스냅샷 · 3패널 캘린더 스와이프 · 전체 일기 PDF 내보내기
    - v1.1.0:
@@ -12,6 +12,11 @@
           Firestore writeBatch(450건 단위) + 실패 재시도
        ④ Android APK BiometricPrompt JS 브리지(window.DayLogNative) + PWA WebAuthn/시안 폴백
        ⑤ Cloudflare R2 Presigned PUT/GET 클라이언트(r2-client.js) + Worker URL 설정(로컬 폴백 유지)
+   - v1.1.1:
+       ① 설정·백업 › 화면: 시스템 자동(기본)/라이트/다크 3단 테마 + 글자 크기 80~130% 게이지(--font-scale)
+       ② 상단 헤더 테마 토글 제거 · 시스템 주간/야간 변경 시 실시간 자동 전환(DayLogNative.setSystemTheme)
+       ③ 매월 1일 자동 백업(매달 첫 실행 시 daylog-latest-backup.json 1회 · 같은 달 중복 방지 · 빈 일기장 가드)
+       ④ 글자 밀림(섹션 제목 낱글자 줄바꿈) 근본 수정 — section-title 세로 스택 · R2 카드 대형 글자 대응
    ============================================================ */
 (function () {
   "use strict";
@@ -26,16 +31,18 @@
     trash: "daylog.trash.v1",
     revs: "daylog.revs.v1",
     prefs: "daylog.prefs.v1",
-    draft: "daylog.draft.v1"
+    draft: "daylog.draft.v1",
+    fontScale: "daylog.fontScale.v1",
+    monthlyBackup: "daylog.monthlyBackup.v1"
   };
   var DEFAULT_PREFS = {
-    theme: "light",
+    theme: "auto",
     autoBackup: true,
     lastBackup: "2026-12-31T23:12:00+09:00",
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.1.0";
+  var APP_VERSION = "1.1.1";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -377,7 +384,9 @@
     editor: null,
     draft: null,
     importWizard: { stage: "idle" },
-    selectedExportFmt: "json"
+    selectedExportFmt: "json",
+    fontScale: 100,          // v1.1.1: 80~130% (5% 단위) · localStorage daylog.fontScale.v1
+    monthly: { enabled: false, lastMonthlyBackupYM: "", lastAt: "" }  // v1.1.1: 매월 1일 자동 백업
   };
   var today = todayStr();
   var lock = { visible: false, mode: "app", busy: false, hiddenAt: null };
@@ -543,6 +552,14 @@
       var p = readJSON(KEYS.prefs, null);
       state.prefs = Object.assign(deepCopy(DEFAULT_PREFS), p || {});
       state.prefs.lock = Object.assign({ biometric: false, relock: "1m", credentialId: "" }, state.prefs.lock || {});
+      /* v1.1.1: v1.1.0에서 저장된 테마(기본 light)는 한 번만 ‘시스템 자동’으로 옮긴다(이후 사용자가 고른 값은 유지) */
+      if (!p || p.themeMigrated !== "v111") {
+        if (p) state.prefs.theme = "auto";
+        state.prefs.themeMigrated = "v111";
+        if (p) writeJSON(KEYS.prefs, state.prefs);
+      }
+      state.fontScale = loadFontScale();
+      state.monthly = loadMonthly();
       state.draft = readJSON(KEYS.draft, null);
       today = todayStr();
       state.memDate = today;
@@ -1256,28 +1273,132 @@
     return (sp > 30 ? cut.slice(0, sp) : cut) + "…";
   }
 
-  /* ---------- 테마 ---------- */
+  /* ---------- 테마 (v1.1.1: 설정 › 화면에서 시스템 자동/라이트/다크 · 기본 시스템 자동) ---------- */
   var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  var THEME_VALUES = ["auto", "light", "dark"];
   function resolvedTheme() {
-    if (state.prefs.theme === "auto") return mq && mq.matches ? "dark" : "light";
-    return state.prefs.theme === "dark" ? "dark" : "light";
+    if (state.prefs.theme === "light" || state.prefs.theme === "dark") return state.prefs.theme;
+    return mq && mq.matches ? "dark" : "light";
   }
   function applyTheme() {
     var th = resolvedTheme();
     document.documentElement.dataset.theme = th;
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", th === "dark" ? "#0F1115" : "#F6F7F9");
-    var tbIcon = $("#tbThemeBtn use");
-    if (tbIcon) tbIcon.setAttribute("href", th === "dark" ? "#i-sun" : "#i-moon");
+    /* Android APK: 상태바·내비게이션 바 색을 앱 테마와 즉시 동기화 (주입 스크립트의 MutationObserver와 별개로 직접 호출) */
+    try {
+      if (window.DayLogNative && typeof window.DayLogNative.setSystemTheme === "function") {
+        window.DayLogNative.setSystemTheme(th === "dark");
+      }
+    } catch (e) {}
     $$("[data-theme-set]").forEach(function (b) {
-      b.classList.toggle("on", b.getAttribute("data-theme-set") === state.prefs.theme);
+      b.classList.toggle("on", b.getAttribute("data-theme-set") === (THEME_VALUES.indexOf(state.prefs.theme) >= 0 ? state.prefs.theme : "auto"));
     });
   }
-  function setTheme(v) { state.prefs.theme = v; persistPrefs(); applyTheme(); }
-  function toggleQuickTheme() { setTheme(resolvedTheme() === "dark" ? "light" : "dark"); }
+  function setTheme(v) {
+    v = THEME_VALUES.indexOf(v) >= 0 ? v : "auto";
+    state.prefs.theme = v;
+    persistPrefs();
+    applyTheme();
+  }
+  /* 시스템 주간/야간 모드 변경 → ‘시스템 자동’일 때 앱 테마·상태바를 실시간 자동 전환 */
+  function onSystemThemeChange() { if (state.prefs.theme !== "light" && state.prefs.theme !== "dark") applyTheme(); }
   if (mq) {
-    var onMQ = function () { if (state.prefs.theme === "auto") applyTheme(); };
-    if (mq.addEventListener) mq.addEventListener("change", onMQ); else if (mq.addListener) mq.addListener(onMQ);
+    if (mq.addEventListener) mq.addEventListener("change", onSystemThemeChange); else if (mq.addListener) mq.addListener(onSystemThemeChange);
+  }
+
+  /* ---------- 글자 크기 (v1.1.1: 80%~130% · 5% 단위 · 기본 100% · :root --font-scale) ---------- */
+  var FONT_SCALE_MIN = 80, FONT_SCALE_MAX = 130, FONT_SCALE_STEP = 5;
+  function normFontScale(v) {
+    var n = Number(v); if (!isFinite(n)) n = 100;
+    n = Math.round(n / FONT_SCALE_STEP) * FONT_SCALE_STEP;
+    return clamp(n, FONT_SCALE_MIN, FONT_SCALE_MAX);
+  }
+  function loadFontScale() {
+    try {
+      var raw = localStorage.getItem(KEYS.fontScale);
+      var n = parseFloat(raw);
+      return isFinite(n) ? normFontScale(n) : 100;
+    } catch (e) { return 100; }
+  }
+  function applyFontScale() {
+    var v = normFontScale(state.fontScale || 100);
+    try { document.documentElement.style.setProperty("--font-scale", (v / 100).toFixed(2)); } catch (e) {}
+  }
+  function refreshFontScaleUI() {
+    var v = normFontScale(state.fontScale || 100);
+    var pct = $("#fontScalePct"); if (pct) pct.textContent = v + "%";
+    var rng = $("#fontScaleRange");
+    if (rng) { if (String(rng.value) !== String(v)) rng.value = String(v); rng.setAttribute("aria-valuetext", v + "%"); }
+    var mn = $("#fontScaleMinus"); if (mn) mn.disabled = v <= FONT_SCALE_MIN;
+    var pl = $("#fontScalePlus"); if (pl) pl.disabled = v >= FONT_SCALE_MAX;
+  }
+  function setFontScale(v) {
+    state.fontScale = normFontScale(v);
+    try { localStorage.setItem(KEYS.fontScale, String(state.fontScale)); } catch (e) {}
+    applyFontScale();
+    refreshFontScaleUI();
+    return state.fontScale;
+  }
+  function stepFontScale(delta) { return setFontScale((state.fontScale || 100) + delta); }
+
+  /* ---------- 매월 1일 자동 백업 (v1.1.1) ----------
+     켜져 있으면 매달 처음 앱을 연 때(그 달 아직 미백업 상태) 실제 일기 데이터를
+     daylog-latest-backup.json 으로 자동 다운로드해요. 빈 일기장(0편)이면 생략하고,
+     lastMonthlyBackupYM 으로 같은 달 중복 실행을 막아요.
+     (무인 자동 PDF·고정 파일명 덮어쓰기는 웹 보안상 불가 → 토스트의 [PDF 백업도 열기] 안내) */
+  var MONTHLY_BACKUP_FILE = "daylog-latest-backup.json";
+  function currentYM() { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1); }
+  function loadMonthly() {
+    var m = readJSON(KEYS.monthlyBackup, null) || {};
+    return { enabled: !!m.enabled, lastMonthlyBackupYM: String(m.lastMonthlyBackupYM || ""), lastAt: String(m.lastAt || "") };
+  }
+  function saveMonthly() { writeJSON(KEYS.monthlyBackup, state.monthly); }
+  function monthlyBackupDue() {
+    return !!(state.monthly && state.monthly.enabled) && state.monthly.lastMonthlyBackupYM !== currentYM();
+  }
+  function runMonthlyBackup() {
+    if (!state.entries || !state.entries.length) return false;
+    var ym = currentYM();
+    var payload = exportPayload();
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    triggerDownload(blob, MONTHLY_BACKUP_FILE);
+    var nowIso = new Date().toISOString();
+    state.monthly.lastMonthlyBackupYM = ym;
+    state.monthly.lastAt = nowIso;
+    saveMonthly();
+    state.prefs.lastBackup = nowIso;
+    persistPrefs();
+    renderBackup();
+    updateChrome();
+    toast("매월 자동 백업 · " + MONTHLY_BACKUP_FILE + " 저장 · 일기 " + state.entries.length + "편 (" + ym + ")", {
+      icon: "cloud", type: "ok", duration: 12000,
+      actionLabel: "PDF 백업도 열기",
+      onAction: function () { openPdfPreview(); }
+    });
+    return true;
+  }
+  function maybeRunMonthlyBackup() {
+    if (!monthlyBackupDue()) return false;
+    if (!state.entries || !state.entries.length) return false; // 빈 일기장 가드
+    return runMonthlyBackup();
+  }
+  function setMonthlyEnabled(on) {
+    state.monthly.enabled = !!on;
+    saveMonthly();
+    if (on) {
+      var ran = maybeRunMonthlyBackup();
+      if (!ran) {
+        renderBackup();
+        var msg = !state.entries.length ? "매월 1일 자동 백업을 켰어요 · 일기가 생기면 이번 달 첫 실행 때 백업해요"
+          : !monthlyBackupDue() ? "매월 1일 자동 백업을 켰어요 · 이번 달 자동 백업은 이미 끝났어요"
+          : "매월 1일 자동 백업을 켰어요 · 다음 실행 때 백업 파일을 만들어요";
+        toast(msg, { icon: "cloud", type: "ok" });
+      }
+    } else {
+      renderBackup();
+      toast("매월 1일 자동 백업을 껐어요", { icon: "cloud" });
+    }
   }
 
   /* ---------- 토스트 ---------- */
@@ -1351,9 +1472,146 @@
     lockBodyScroll(false);
   }
 
+  /* ============================================================
+     v1.1.1 — 좌측 엣지 스와이프 뒤로가기 + Android 뒤로가기(popstate) 자동 저장 가드
+     - 인식: startX <= 28px → 오른쪽으로 dx >= 65px + 수평 우세(dx > |dy| * 1.4)
+     - 우선순위: 열린 상위 오버레이 닫기(확인창 → PDF → 날씨 보정 → 작성/수정 → 상세 → 휴지통 → 날짜 시트)
+                 → 없으면 직전 탭(tabHistory) → 비면 목록 탭
+     - 지문 잠금 화면이 떠 있으면 발동하지 않고, 캘린더 3패널 스와이프는 startX > 28px에서만 시작한다.
+     ============================================================ */
+  var EDGE_ZONE = 28, EDGE_DIST = 65, EDGE_SLOPE = 1.4;
+  var edgeBack = { active: false, dragging: false, pointerId: null, startX: 0, startY: 0, dx: 0, dy: 0, axis: null, ready: false, suppressClick: false, suppressTimer: null, lastFired: 0 };
+  var composerGuard = { pushed: false, releasing: false };
+  function pushComposerGuard() {
+    if (composerGuard.pushed) return;
+    try { history.pushState({ daylogComposer: true }, ""); composerGuard.pushed = true; composerGuard.releasing = false; } catch (e) {}
+  }
+  function releaseComposerGuard() {
+    if (!composerGuard.pushed) return;
+    composerGuard.pushed = false; composerGuard.releasing = true;
+    try { history.back(); } catch (e) { composerGuard.releasing = false; }
+  }
+  function edgeIndEl() { return $("#edgeBackInd"); }
+  function edgeIndReset() {
+    var el = edgeIndEl(); if (!el) return;
+    el.classList.remove("show", "ready");
+    el.style.transform = ""; el.style.opacity = "";
+  }
+  function edgeIndShow(dx, ready) {
+    var el = edgeIndEl(); if (!el) return;
+    var prog = clamp(dx / EDGE_DIST, 0, 1);
+    el.classList.add("show");
+    el.classList.toggle("ready", !!ready);
+    var tx = Math.min(Math.max(dx, 0) * 0.5, 92);
+    el.style.transform = "translate(" + tx.toFixed(1) + "px, -50%) scale(" + (ready ? 1.08 : 0.86 + 0.1 * prog).toFixed(2) + ")";
+    el.style.opacity = ready ? "1" : (0.35 + 0.5 * prog).toFixed(2);
+  }
+  function tabBack() {
+    var target = "list";
+    while (tabHistory.length) {
+      var t = tabHistory.pop();
+      if (t && t !== state.view && ["list", "calendar", "memories", "backup"].indexOf(t) >= 0) { target = t; break; }
+    }
+    if (target !== state.view) setView(target, { fromHistory: true });
+    return true;
+  }
+  function edgeBackAction() {
+    if (lock.visible) return false;                              // 지문 잠금 화면에서는 발동하지 않음
+    if (!$("#confirmRoot").hidden) { closeConfirm(false); return true; }
+    if (!$("#pdfRoot").hidden) { closePdfPreview(); return true; }
+    if (!$("#composerRoot").hidden) {
+      var ed = state.editor;
+      if (ed && ed.wxOpen) { ed.wxOpen = false; refreshWeatherBadge(); return true; } // 날씨 보정 패널 → 작성/수정 모달 순서
+      flushComposerOnExit("edge-swipe");
+      return true;
+    }
+    if (!$("#detailRoot").hidden) { closeDetail(); return true; }
+    if (!$("#trashRoot").hidden) { closeTrash(); return true; }
+    if (state.dayPanelOpen) { closeDayPanel(); return true; }
+    return tabBack();
+  }
+  function bindEdgeBack() {
+    document.addEventListener("pointerdown", function (ev) {
+      if (lock.visible) return;
+      if (ev.isPrimary === false) return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      if (ev.clientX > EDGE_ZONE) return;
+      edgeBack.active = true; edgeBack.dragging = false; edgeBack.axis = null; edgeBack.ready = false;
+      edgeBack.pointerId = ev.pointerId; edgeBack.startX = ev.clientX; edgeBack.startY = ev.clientY;
+      edgeBack.dx = 0; edgeBack.dy = 0;
+    }, true);
+    window.addEventListener("pointermove", function (ev) {
+      if (!edgeBack.active || ev.pointerId !== edgeBack.pointerId) return;
+      var dx = ev.clientX - edgeBack.startX, dy = ev.clientY - edgeBack.startY;
+      edgeBack.dx = dx; edgeBack.dy = dy;
+      if (!edgeBack.dragging) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        if (edgeBack.axis === null) {
+          if (dx > 0 && dx > Math.abs(dy) * 1.15) edgeBack.axis = "x";
+          else { edgeBack.active = false; edgeIndReset(); return; } // 세로 스크롤·왼쪽 이동은 양보
+        }
+        if (edgeBack.axis !== "x") return;
+        edgeBack.dragging = true;
+      }
+      if (ev.cancelable) { try { ev.preventDefault(); } catch (e) {} }
+      var ready = dx >= EDGE_DIST && dx > Math.abs(dy) * EDGE_SLOPE;
+      edgeBack.ready = ready;
+      edgeIndShow(dx, ready);
+    }, { passive: false });
+    var finishEdge = function (ev, cancelled) {
+      if (!edgeBack.active) return;
+      if (ev && ev.pointerId !== undefined && edgeBack.pointerId !== undefined && ev.pointerId !== edgeBack.pointerId) return;
+      var wasDragging = edgeBack.dragging;
+      var dx = (ev && ev.clientX !== undefined) ? ev.clientX - edgeBack.startX : edgeBack.dx;
+      var dy = (ev && ev.clientY !== undefined) ? ev.clientY - edgeBack.startY : edgeBack.dy;
+      var ready = edgeBack.ready;
+      edgeBack.active = false; edgeBack.dragging = false; edgeBack.axis = null; edgeBack.ready = false;
+      edgeIndReset();
+      if (!wasDragging) return;
+      var fire = !cancelled && !!ev && ev.type === "pointerup" && (dx >= EDGE_DIST && dx > Math.abs(dy) * EDGE_SLOPE || ready);
+      if (!fire) return;
+      edgeBack.lastFired = Date.now();
+      edgeBack.suppressClick = true;
+      if (edgeBack.suppressTimer) clearTimeout(edgeBack.suppressTimer);
+      edgeBack.suppressTimer = setTimeout(function () { edgeBack.suppressClick = false; edgeBack.suppressTimer = null; }, 320);
+      edgeBackAction();
+    };
+    window.addEventListener("pointerup", function (ev) { finishEdge(ev, false); });
+    window.addEventListener("pointercancel", function (ev) { finishEdge(ev, true); });
+    /* 엣지 드래그 중 이미지·링크의 네이티브 드래그가 pointercancel을 내지 않도록 */
+    document.addEventListener("dragstart", function (ev) { if (edgeBack.active || edgeBack.dragging) { ev.preventDefault(); ev.stopPropagation(); } }, true);
+    window.addEventListener("click", function (ev) {
+      if (!edgeBack.suppressClick) return;
+      ev.preventDefault(); ev.stopPropagation();
+      /* 스와이프 직후 따라오는 합성 클릭 1회만 막고, 실제 다음 탭은 그대로 통과시킨다 */
+      edgeBack.suppressClick = false;
+      if (edgeBack.suppressTimer) { clearTimeout(edgeBack.suppressTimer); edgeBack.suppressTimer = null; }
+    }, true);
+    /* Android 하드웨어/제스처 뒤로가기 → 작성/수정 모달이면 즉시 자동 저장 후 닫기 */
+    window.addEventListener("popstate", function () {
+      if (composerGuard.releasing) { composerGuard.releasing = false; composerGuard.pushed = false; return; }
+      if (!composerGuard.pushed) return;
+      composerGuard.pushed = false;
+      if (!$("#composerRoot").hidden) flushComposerOnExit("popstate");
+    });
+    /* 앱 전환·탭 숨김·페이지 이탈 시에도 작성 글을 즉시 자동 저장 */
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden && state.editor) flushComposerOnExit("visibilitychange");
+    });
+    window.addEventListener("pagehide", function () { if (state.editor) flushComposerOnExit("pagehide"); });
+  }
+
   /* ---------- 상단/하단 내비게이션 ---------- */
-  function setView(name) {
+  /* v1.1.1 — 좌측 엣지 스와이프로 돌아갈 직전 탭 스택 */
+  var tabHistory = [];
+  function setView(name, opts) {
     if (["list", "calendar", "memories", "backup"].indexOf(name) < 0) return;
+    opts = opts || {};
+    var prev = state.view;
+    if (!opts.fromHistory && prev !== name) {
+      if (tabHistory[tabHistory.length - 1] !== prev) tabHistory.push(prev);
+      if (tabHistory.length > 30) tabHistory.shift();
+    }
     state.view = name;
     $$(".view").forEach(function (v) { v.classList.toggle("active", v.dataset.view === name); });
     $$("[data-tab]").forEach(function (b) { b.classList.toggle("active", b.getAttribute("data-tab") === name); });
@@ -1646,6 +1904,7 @@
     pager.addEventListener("pointerdown", function (ev) {
       if (calAnim.busy || calSwipe.dragging || calSwipe.active) return;
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      if (ev.clientX <= EDGE_ZONE) return; // v1.1.1 — 좌측 28px 엣지 뒤로가기 스와이프에 양보(충돌 0)
       var track = $("#calTrack"); if (!track) return;
       calSwipe.active = true; calSwipe.dragging = false; calSwipe.axis = null;
       calSwipe.pointerId = ev.pointerId;
@@ -1946,6 +2205,28 @@
     var pctTxt = u.pct < 0.01 ? "< 0.01%" : u.pct.toFixed(2) + "%";
     var gaugeW = clamp(u.pct, 1.2, 100);
 
+    /* ---- 화면 (v1.1.1: 테마 시스템 자동/라이트/다크 · 글자 크기 게이지) ---- */
+    var themeVal = THEME_VALUES.indexOf(state.prefs.theme) >= 0 ? state.prefs.theme : "auto";
+    var fsVal = normFontScale(state.fontScale || 100);
+    var screenCard =
+      '<div class="section-title"><h2>화면</h2><p>테마와 글자 크기를 내 눈에 맞게 바꿔요</p></div>' +
+      '<div class="card bcard" id="screenCard">' +
+      '<div class="screen-row"><div class="sr-text"><b>화면 테마</b><span>‘시스템 자동’은 폰의 주간·야간 모드가 바뀌면 앱 테마와 상태바도 바로 따라가요.</span></div>' +
+      '<div class="seg mini" id="themeSeg" role="group" aria-label="화면 테마">' +
+      '<button type="button" data-theme-set="auto"' + (themeVal === "auto" ? ' class="on"' : "") + '>시스템 자동</button>' +
+      '<button type="button" data-theme-set="light"' + (themeVal === "light" ? ' class="on"' : "") + '>라이트</button>' +
+      '<button type="button" data-theme-set="dark"' + (themeVal === "dark" ? ' class="on"' : "") + '>다크</button>' +
+      "</div></div>" +
+      '<div class="fs-block">' +
+      '<div class="fs-top"><b>글자 크기</b><span class="fs-pct" id="fontScalePct">' + fsVal + '%</span></div>' +
+      '<div class="fs-gauge">' +
+      '<button type="button" class="fs-step" id="fontScaleMinus" aria-label="글자 크기 줄이기"' + (fsVal <= FONT_SCALE_MIN ? " disabled" : "") + '>−</button>' +
+      '<input type="range" id="fontScaleRange" min="' + FONT_SCALE_MIN + '" max="' + FONT_SCALE_MAX + '" step="' + FONT_SCALE_STEP + '" value="' + fsVal + '" aria-label="글자 크기 퍼센트" aria-valuetext="' + fsVal + '%">' +
+      '<button type="button" class="fs-step" id="fontScalePlus" aria-label="글자 크기 키우기"' + (fsVal >= FONT_SCALE_MAX ? " disabled" : "") + '>+</button>' +
+      "</div>" +
+      '<div class="fs-scale"><span>80%</span><span>기본 100%</span><span>130%</span></div>' +
+      "</div></div>";
+
     /* ---- 계정 · 동기화 (Firebase 실연동) ---- */
     var accountCard =
       '<div class="section-title"><h2>계정 · 동기화</h2><p>하루투두 계정으로 로그인해 내 일기장을 Firebase에 보관해요</p></div>' +
@@ -1989,6 +2270,13 @@
       '<div class="bk-foot"><span>매일 밤 3시 · Wi-Fi에서만 · 원본은 그대로 보관</span><span id="bkState">최신 상태</span></div>' +
       '<div class="bk-actions"><button class="btn btn-primary btn-sm" type="button" id="backupNowBtn"><svg class="ic"><use href="#i-cloud"/></svg>지금 백업</button>' +
       '<button class="btn btn-outline btn-sm" type="button" id="verifyBackupBtn"><svg class="ic"><use href="#i-check"/></svg>무결성 검사</button></div>' +
+      '<div class="monthly-row" id="monthlyRow">' +
+      '<div class="mr-text"><b>매월 1일 자동 백업 <span class="chip ' + (state.monthly.enabled ? "chip-ok" : "chip-line") + '" id="monthlyChip">' + (state.monthly.enabled ? "켜짐" : "꺼짐") + "</span></b>" +
+      "<span>매달 처음 앱을 열 때 일기 전체를 <b>daylog-latest-backup.json</b>으로 다운로드 폴더에 자동 저장해요 · 같은 달 중복 없음 · 빈 일기장이면 생략" +
+      (state.monthly.lastMonthlyBackupYM ? " · 최근 자동 백업 " + esc(state.monthly.lastMonthlyBackupYM) : " · 아직 자동 백업 기록 없음") + "</span></div>" +
+      '<label class="switch"><input type="checkbox" id="monthlyBackupToggle" aria-label="매월 1일 자동 백업"' + (state.monthly.enabled ? " checked" : "") + '><span class="track"></span></label>' +
+      "</div>" +
+      '<div class="io-safe-note ios-warn"><svg class="ic"><use href="#i-info"/></svg><span>웹 브라우저 보안상 <b>무인 자동 PDF 저장</b>과 <b>고정 파일명 덮어쓰기</b>는 지원되지 않아요. 자동 JSON 백업이 끝나면 토스트의 <b>[PDF 백업도 열기]</b>로 PDF 인쇄 미리보기를 열 수 있고, 완전 무인 자동 PDF·덮어쓰기는 앱 네이티브 업데이트(<b>versionCode 3</b>)가 필요합니다.</span></div>' +
       "</div></div>";
 
     /* ---- Day One 이사 마법사 ---- */
@@ -2115,7 +2403,7 @@
 
     cont.innerHTML =
       '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2><p>계정, 잠금, 백업, 저장소, 안전장치를 한곳에서</p></div><span class="bh-ver">v' + APP_VERSION + " · " + (isRealScope() ? "실제 일기장" : "샘플 모드") + '</span></div>' +
-      '<div class="backup-layout"><div class="backup-col">' + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + "</div>" +
+      '<div class="backup-layout"><div class="backup-col">' + screenCard + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + "</div>" +
       '<div class="backup-col">' + r2Card + safetyCard + footer + "</div></div>";
 
     renderImportArea(true);
@@ -2301,7 +2589,7 @@
         '<div class="io-cell">' + icon("image") + '<div class="icv">' + pv.photoRefs + "<small>개</small></div><div class=\"icl\">사진 참조 수</div></div>" +
         '<div class="io-cell' + (pv.duplicates ? " warn" : "") + '">' + icon("history") + '<div class="icv">' + pv.duplicates + "<small>건</small></div><div class=\"icl\">uuid 중복 건수</div></div>" +
         '<div class="io-cell">' + icon("hash") + '<div class="icv">' + pv.tagCount + "<small>개</small></div><div class=\"icl\">태그</div></div>" +
-        '<div class="io-cell span2">' + icon("calendar") + '<div class="icv" style="font-size:14.5px">' + esc(pv.rangeLabel) + '</div><div class="icl">날짜 범위</div></div>' +
+        '<div class="io-cell span2">' + icon("calendar") + '<div class="icv" style="font-size:calc(14.5px * var(--font-scale))">' + esc(pv.rangeLabel) + '</div><div class="icl">날짜 범위</div></div>' +
         "</div>" +
         '<div class="io-preview-list">' + previewList + more + "</div>" +
         '<div class="io-merge-row"><button class="btn btn-primary btn-sm" type="button" id="importMergeBtn"' + (pv.newCount ? "" : " disabled") + ">" + icon("shield") + (pv.newCount ? "무손실 병합 가져오기 (" + pv.newCount + "편)" : "새로 가져올 일기 없음") + "</button>" +
@@ -2689,6 +2977,8 @@
         return p && p.src ? Object.assign({}, p, { local: true }) : null;
       }).filter(Boolean);
       ed.refCount = e.photoRefs || 0;
+      /* v1.1.1 — 이탈 시 변경 여부 비교용 원본 스냅샷 */
+      ed.orig = { title: ed.title, body: ed.body, date: ed.date, time: ed.time, location: ed.location, weather: JSON.stringify(weatherSnapshot(ed.weather) || null), tags: JSON.stringify(ed.tags || []), photos: JSON.stringify(ed.photos || []) };
     } else if (state.draft && state.draft.content) {
       var dr = state.draft.content;
       if (dr.title || dr.body) {
@@ -2712,6 +3002,7 @@
     if (!ed.wxManual && !weatherForDate(ed.date)) {
       fetchWeather(false).then(function () { if (state.editor === ed && !ed.wxManual) syncComposerWeather(false); });
     }
+    pushComposerGuard();
   }
   /* 날짜가 바뀌거나 예보가 도착했을 때 작성 모달의 날씨 배지를 맞춤 */
   function syncComposerWeather(autoFetch) {
@@ -2819,6 +3110,7 @@
     stopAutosave();
     state.editor = null;
     if (!anyOverlayOpen()) lockBodyScroll(false);
+    releaseComposerGuard();
   }
   function startAutosave() {
     stopAutosave();
@@ -3091,48 +3383,110 @@
       ev.target.value = "";
     };
   }
+  /* ---------- 작성/수정 내용을 즉시 반영하는 공용 헬퍼 (v1.1.1 자동 저장 공유) ---------- */
+  function composerPhotosOut(ed) {
+    return ed.photos.map(function (p) { return p.orig ? p.orig : (p.src ? { src: p.src, alt: p.alt || "사진", badge: p.badge || "", metaTitle: p.metaTitle || "", metaSub: p.metaSub || "" } : null); }).filter(Boolean);
+  }
+  function composerWeatherSnap(ed) {
+    var w = weatherSnapshot(ed.weather);
+    return w || { icon: "🌤️", temp: null, label: "", text: "", source: "none", fetchedAt: "" };
+  }
+  function syncEditorFromDom(ed) {
+    var ti = $("#compTitle"), bo = $("#compBody"), lo = $("#compLocation"), da = $("#compDate"), tm = $("#compTime");
+    if (ti) ed.title = ti.value || "";
+    if (bo) ed.body = bo.value || "";
+    if (lo) ed.location = lo.value || "";
+    if (da && da.value) ed.date = da.value;
+    if (tm && tm.value) ed.time = tm.value;
+  }
+  function composerHasContent(ed) {
+    if (!ed) return false;
+    return !!(String(ed.title || "").trim() || String(ed.body || "").trim() || String(ed.location || "").trim() ||
+      (ed.photos && ed.photos.length) || (ed.tags && ed.tags.length) || (ed.wxManual && ed.mode === "new"));
+  }
+  function composerEditChanged(ed) {
+    if (!ed || ed.mode !== "edit") return false;
+    var o = ed.orig; if (!o) return !!autosaveDirty;
+    if (ed.title !== o.title || ed.body !== o.body || ed.date !== o.date || ed.time !== o.time || ed.location !== o.location) return true;
+    if (JSON.stringify(ed.tags || []) !== o.tags) return true;
+    if (JSON.stringify(ed.photos || []) !== o.photos) return true;
+    if (JSON.stringify(weatherSnapshot(ed.weather) || null) !== o.weather) return true;
+    return false;
+  }
+  function commitNewEntryFromEditor(ed) {
+    var nowIso = new Date().toISOString();
+    var entry = {
+      id: "e-" + Date.now(), date: ed.date, time: ed.time,
+      title: String(ed.title || "").trim() || "(제목 없음)", body: String(ed.body || "").trim(), location: String(ed.location || "").trim(),
+      weather: composerWeatherSnap(ed), tags: ed.tags.slice(), photos: composerPhotosOut(ed),
+      createdAt: nowIso, updatedAt: nowIso, rev: 1, baseRev: 0
+    };
+    state.entries.push(entry);
+    state.draft = null; try { localStorage.removeItem(KEYS.draft); } catch (e2) {}
+    persistAll();
+    queueR2PhotoUpload(entry);
+    return entry;
+  }
+  function commitEditEntryFromEditor(ed) {
+    var e = state.entries.find(function (x) { return x.id === ed.entryId; });
+    if (!e) return null;
+    var nowIso = new Date().toISOString();
+    /* 직전 원본을 리비전 스냅샷으로 먼저 안전하게 보관 (최대 20건) */
+    var snapshot = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
+    state.revs[e.id] = (state.revs[e.id] || []).concat([snapshot]).slice(-MAX_REVISIONS);
+    e.title = String(ed.title || "").trim() || "(제목 없음)"; e.body = String(ed.body || "").trim();
+    e.date = ed.date; e.time = ed.time; e.location = String(ed.location || "").trim();
+    e.weather = composerWeatherSnap(ed); e.tags = ed.tags.slice(); e.photos = composerPhotosOut(ed);
+    e.rev = (Number(e.rev) || 1) + 1; e.updatedAt = nowIso;
+    if (ed.refCount != null) e.photoRefs = ed.refCount;
+    persistAll();
+    queueR2PhotoUpload(e);
+    return e;
+  }
+  /* v1.1.1 — 작성/수정 중 어떤 방법으로 나가도(엣지 스와이프·배경 터치·Android 뒤로·ESC·앱 전환)
+     2초 자동저장을 기다리지 않고 0ms 즉시 저장한다. 빈 글(내용 없음)은 일기를 만들지 않는다. */
+  function flushComposerOnExit(reason) {
+    var ed = state.editor; if (!ed) return "none";
+    syncEditorFromDom(ed);
+    if (ed.mode === "new") {
+      if (!composerHasContent(ed)) { closeComposer(); return "empty"; }
+      var entry = commitNewEntryFromEditor(ed);
+      try { persistNow(); } catch (e1) {}
+      closeComposer();
+      renderAll();
+      toast("작성 중인 글을 자동 저장했어요", { icon: "check", type: "ok" });
+      return "entry:" + entry.id;
+    }
+    if (!composerEditChanged(ed)) { closeComposer(); return "unchanged"; }
+    var e = commitEditEntryFromEditor(ed);
+    try { persistNow(); } catch (e2) {}
+    closeComposer();
+    if (e) { if (state.detailId === e.id) renderDetail(); renderAll(); }
+    toast("변경 내용을 자동 저장했어요", { icon: "check", type: "ok" });
+    return e ? "edit:" + e.id : "unchanged";
+  }
   function saveComposer() {
     var ed = state.editor; if (!ed) return;
-    ed.title = ($("#compTitle").value || "").trim();
-    ed.body = ($("#compBody").value || "").trim();
-    ed.location = ($("#compLocation").value || "").trim();
+    syncEditorFromDom(ed);
+    ed.title = String(ed.title || "").trim();
+    ed.body = String(ed.body || "").trim();
+    ed.location = String(ed.location || "").trim();
     if (!ed.title && !ed.body) {
       toast("제목이나 내용을 먼저 적어주세요", { type: "warn", icon: "info" });
       var t = $("#compTitle"); if (t) t.focus();
       return;
     }
-    var nowIso = new Date().toISOString();
-    var photosOut = ed.photos.map(function (p) { return p.orig ? p.orig : (p.src ? { src: p.src, alt: p.alt || "사진", badge: p.badge || "", metaTitle: p.metaTitle || "", metaSub: p.metaSub || "" } : null); }).filter(Boolean);
-    var wxSnap = weatherSnapshot(ed.weather);
-    if (!wxSnap) wxSnap = { icon: "🌤️", temp: null, label: "", text: "", source: "none", fetchedAt: "" };
     if (ed.mode === "edit") {
-      var e = state.entries.find(function (x) { return x.id === ed.entryId; });
+      var e = commitEditEntryFromEditor(ed);
       if (!e) { closeComposer(); return; }
-      // 이전 버전 스냅샷 (최대 20개)
-      var snapshot = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
-      state.revs[e.id] = (state.revs[e.id] || []).concat([snapshot]).slice(-MAX_REVISIONS);
-      e.title = ed.title || "(제목 없음)"; e.body = ed.body; e.date = ed.date; e.time = ed.time;
-      e.location = ed.location; e.weather = wxSnap; e.tags = ed.tags.slice();
-      e.photos = photosOut; e.rev = (Number(e.rev) || 1) + 1; e.updatedAt = nowIso;
-      if (ed.refCount != null) e.photoRefs = ed.refCount;
-      persistAll();
-      queueR2PhotoUpload(e);
+      try { persistNow(); } catch (e3) {}
       closeComposer();
       if (state.detailId === e.id) renderDetail();
       renderAll();
-      if (state.view === "calendar" && state.dayPanelOpen) { /* re-rendered already */ }
       toast("수정 내용을 저장했어요 · 이전 버전을 1개 보관했어요", { icon: "check", type: "ok" });
     } else {
-      var entry = {
-        id: "e-" + Date.now(), date: ed.date, time: ed.time,
-        title: ed.title || "(제목 없음)", body: ed.body, location: ed.location,
-        weather: wxSnap, tags: ed.tags.slice(), photos: photosOut,
-        createdAt: nowIso, updatedAt: nowIso, rev: 1, baseRev: 0
-      };
-      state.entries.push(entry);
-      state.draft = null; try { localStorage.removeItem(KEYS.draft); } catch (e2) {}
-      persistAll();
-      queueR2PhotoUpload(entry);
+      commitNewEntryFromEditor(ed);
+      try { persistNow(); } catch (e4) {}
       closeComposer();
       renderAll();
       toast("일기를 저장했어요", { icon: "check", type: "ok" });
@@ -3529,6 +3883,7 @@
         else if (method === "webauthn") msg = "WebAuthn 지문이 확인되어 잠금을 풀었어요";
       }
       toast(msg, { icon: "fingerprint", type: "ok" });
+      if (lock.mode !== "preview") maybeRunMonthlyBackup();
     }, 380);
   }
   function unlockFailed(err) {
@@ -3607,11 +3962,11 @@
      10. 이벤트 연결
      ============================================================ */
   function bindStatic() {
+    bindEdgeBack();
     // 탭 이동
     $$("[data-tab]").forEach(function (b) { b.addEventListener("click", function () { setView(b.getAttribute("data-tab")); }); });
-    // 테마
+    // 테마(PC 사이드바 세그먼트 — 설정 › 화면의 세그먼트는 #backupContent 위임으로 처리)
     $$("[data-theme-set]").forEach(function (b) { b.addEventListener("click", function () { setTheme(b.getAttribute("data-theme-set")); }); });
-    $("#tbThemeBtn").addEventListener("click", toggleQuickTheme);
     $("#tbSearchBtn").addEventListener("click", function () { if (state.view !== "list") setView("list"); var inp = $("#listSearch"); inp.focus(); window.scrollTo({ top: 0, behavior: "smooth" }); });
     $("#tbLockBtn").addEventListener("click", function () { showLock({ preview: true }); });
     $("#sideNewBtn").addEventListener("click", function () { openComposer({ mode: "new" }); });
@@ -3689,6 +4044,11 @@
     // 설정·백업 (위임)
     $("#backupContent").addEventListener("click", function (ev) {
       var t = ev.target;
+      // 화면: 테마(시스템 자동/라이트/다크) · 글자 크기 게이지
+      var tset = t.closest ? t.closest("[data-theme-set]") : null;
+      if (tset) { setTheme(tset.getAttribute("data-theme-set")); return; }
+      if (t.closest("#fontScaleMinus")) { stepFontScale(-FONT_SCALE_STEP); return; }
+      if (t.closest("#fontScalePlus")) { stepFontScale(FONT_SCALE_STEP); return; }
       // 계정 · Firebase 동기화
       if (t.closest("#fbSignInBtn")) {
         cloudSignInEmail(($("#fbEmail") || {}).value, ($("#fbPassword") || {}).value);
@@ -3792,8 +4152,12 @@
         r2TestConnection();
       }
     });
+    $("#backupContent").addEventListener("input", function (ev) {
+      if (ev.target && ev.target.id === "fontScaleRange") { setFontScale(ev.target.value); return; }
+    });
     $("#backupContent").addEventListener("change", function (ev) {
       if (ev.target && ev.target.id === "bioToggle") { setBiometric(ev.target.checked); return; }
+      if (ev.target && ev.target.id === "monthlyBackupToggle") { setMonthlyEnabled(ev.target.checked); return; }
       if (ev.target && ev.target.id === "weatherCitySelect") {
         var c = ev.target.value;
         if (!WEATHER_CITIES[c]) return;
@@ -3861,7 +4225,8 @@
       }
     });
     // 작성 시트
-    $("#composerRoot").addEventListener("click", function (ev) { if (ev.target.closest(".modal-backdrop")) { /* 실수 닫힘 방지: 초안 보관 후 닫기 */ saveDraftNow(); closeComposer(); } });
+    /* v1.1.1 — 바깥 여백(배경) 터치로 나가도 즉시 자동 저장 (엣지 스와이프·뒤로가기와 동일한 flush) */
+    $("#composerRoot").addEventListener("click", function (ev) { if (ev.target.closest(".modal-backdrop")) { flushComposerOnExit("backdrop"); } });
     // 휴지통 시트
     $("#trashRoot").addEventListener("click", function (ev) {
       if (ev.target.closest(".modal-backdrop") || ev.target.closest("#trashCloseBtn")) { closeTrash(); return; }
@@ -3902,7 +4267,7 @@
       if (!$("#pdfRoot").hidden) { closePdfPreview(); return; }
       if (!$("#trashRoot").hidden) { closeTrash(); return; }
       if (!$("#detailRoot").hidden) { closeDetail(); return; }
-      if (!$("#composerRoot").hidden) { if (state.editor && state.editor.mode === "new") saveDraftNow(); closeComposer(); return; }
+      if (!$("#composerRoot").hidden) { flushComposerOnExit("esc"); return; }
       if (state.dayPanelOpen) { closeDayPanel(); }
     });
   }
@@ -3937,11 +4302,15 @@
     initWeather();
     loadState().then(function () {
       applyTheme();
+      applyFontScale();
       bindStatic();
       renderAll();
       if (state.prefs.lock.biometric) {
         // 앱 실행 시 지문 잠금
         showLock({ preview: false });
+      } else {
+        // 매월 1일 자동 백업: 이번 달 첫 실행이면 daylog-latest-backup.json 자동 저장(잠금 시에는 해제 후 실행)
+        maybeRunMonthlyBackup();
       }
       // 날씨 자동 불러오기 (실패하면 조용히 폴백: 작성 모달에서 직접 선택)
       fetchWeather(false);
@@ -3950,7 +4319,7 @@
       window.addEventListener("online", function () { if (cloud.user) scheduleCloudPush(300); });
     }).catch(function (err) {
       // IndexedDB를 못 여는 특이 환경에서도 샘플 데이터로 최소한 열리게(방어)
-      try { state.entries = deepCopy(SAMPLE.entries); state.trash = []; state.revs = {}; applyTheme(); bindStatic(); renderAll(); } catch (e) {}
+      try { state.entries = deepCopy(SAMPLE.entries); state.trash = []; state.revs = {}; applyTheme(); applyFontScale(); bindStatic(); renderAll(); } catch (e) {}
       if (window.console && console.warn) console.warn("DayLog init fallback:", err && err.message ? err.message : err);
     });
   }
@@ -3990,6 +4359,11 @@
     r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload },
     biometric: { nativeAvailable: nativeBiometricAvailable, requestNative: requestNativeBiometric, webAuthnPlatformAvailable: webAuthnPlatformAvailable },
     importApi: { merge: mergeImported, parse: parseDayOnePayload },
-    setListLimit: function (n) { state.listLimit = Math.max(LIST_PAGE_SIZE, Number(n) || LIST_PAGE_SIZE); renderListContainer(); }
+    setListLimit: function (n) { state.listLimit = Math.max(LIST_PAGE_SIZE, Number(n) || LIST_PAGE_SIZE); renderListContainer(); },
+    // v1.1.1 진단 훅
+    themeApi: { set: setTheme, resolved: resolvedTheme, current: function () { return state.prefs.theme; } },
+    fontApi: { get: function () { return state.fontScale; }, set: setFontScale, step: stepFontScale },
+    edgeApi: { action: edgeBackAction, tabHistory: function () { return tabHistory.slice(); }, state: edgeBack, zone: EDGE_ZONE, dist: EDGE_DIST, slope: EDGE_SLOPE, flushComposer: flushComposerOnExit },
+    monthlyApi: { get: function () { return deepCopy(state.monthly); }, due: monthlyBackupDue, run: maybeRunMonthlyBackup, setEnabled: setMonthlyEnabled, file: MONTHLY_BACKUP_FILE }
   };
 })();
