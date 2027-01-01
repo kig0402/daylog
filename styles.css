@@ -876,6 +876,11 @@ html[data-theme="dark"] .hero-card.is-text .hero-meta .hero-wx { background: rgb
 .detail-sheet { height: 94vh; height: 94dvh; }
 /* v1.2.7 — 상세 좌우 스와이프(이전/다음 일기) 드래그 중: 세로 스크롤·글자 선택을 막고 합성 레이어로 부드럽게 이동 */
 .detail-sheet.detail-swiping { touch-action: pan-y; user-select: none; -webkit-user-select: none; will-change: transform; }
+/* v1.2.8 — 스와이프·슬라이드 중에는 시트 안 backdrop-filter(버튼·사진 카운트)를 끄고 반투명 단색으로 대체:
+   움직이는 레이어 안에서 매 프레임 블러를 다시 굽던 Android WebView jank 제거(모양·가독성 동일) */
+.detail-sheet.detail-swiping .dt-btn { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(10, 14, 22, .62); }
+.detail-sheet.detail-swiping .dt-btn.solid { background: var(--surface); }
+.detail-sheet.detail-swiping .detail-hero .hero-count { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(8, 12, 20, .62); }
 .detail-topbar { position: absolute; left: 0; right: 0; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; pointer-events: none; }
 .detail-topbar > * { pointer-events: auto; }
 .dt-btn { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: rgba(10, 14, 22, .46); color: #fff; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, .16); }

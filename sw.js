@@ -1,4 +1,11 @@
-/* 데이로그(DayLog) v1.2.7 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.2.8 — 오프라인 PWA 서비스워커
+ * v1.2.8: ① 일기 상세 좌우 스와이프 '경량 1단계 전환' — (200ms 아웃 → 빈 화면 블랭크 133~483ms → 200ms 인) 2단계를 없애고,
+ *         손을 뗀 현재 오프셋에서 DOM 을 먼저 교체한 뒤 transform+opacity 만 1번에 140~190ms(방향별 cubic-bezier(0.22,1,0.36,1))로 제자리로.
+ *         출발 오프셋 = 손을 뗀 위치 그대로(튐 0) · 블랭크 0ms · 사진은 decoding="async" · R2 presign 로드는 슬라이드가 끝난 뒤 hydrate.
+ *         ② 터치 씹힘 0 — 전환(스냅백·슬라이드) 중 새 터치가 들어오면 sheetMotionFreeze 로 현재 위치에서 즉시 이어받아 끌기(연속 3연타도 정확히 3편 도착).
+ *         방향 락 첫 8px |dx|>|dy|*1.1·대각선은 16px 까지 보류 후 우세 축 · 좌측 엣지 양보 상세 전용 24px(시스템 제스처 존) · 실제 가로 스크롤(scrollWidth>clientWidth) 영역만 양보 ·
+ *         touchmove 마다 전체 일기 재정렬 제거(제스처 시작 때 1회 order 캐시) · 드래그 중 backdrop-filter 끄기 · 스와이프 직후 220ms 클릭 차단에서 버튼류 예외(탭 즉시 동작).
+ *         ③ v1.2.7 유지: 쓸어내려 닫기 260ms 스냅백 · 캘린더 헤더 1줄 · 추억 🎲 랜덤 바 · 상세 하단 바 제거. (웹 전용 · android/ 무변경)
  * v1.2.7: ① 캘린더 하단 미리보기 헤더(#dayPanel .dp-head, 모바일 <900px is-cal-view)를 항상 ‘한 줄’로 고정 —
  *         날짜 · 편수 · 날씨 칩 · [+ 쓰기] 를 flex-wrap: nowrap + align-items: center 로 같은 수평선에 세우고,
  *         날짜 글자 배율 상한 min(--font-scale, 1)·슬림 간격/패딩으로 360×780 · 130% 글자에서도 최장
@@ -62,15 +69,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.2.7";
+const CACHE = "daylog-v1.2.8";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.2.7",
+  "./styles.css?v=1.2.8",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.2.7",
-  "./app.js?v=1.2.7",
+  "./r2-client.js?v=1.2.8",
+  "./app.js?v=1.2.8",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

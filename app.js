@@ -61,7 +61,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.7";
+  var APP_VERSION = "1.2.8";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -1806,6 +1806,9 @@
      - 지문 잠금 화면이 떠 있으면 발동하지 않고, 캘린더 3패널 스와이프는 startX > EDGE_ZONE(48px)에서만 시작한다.
      ============================================================ */
   var EDGE_ZONE = 48, EDGE_DIST = 55, EDGE_SLOPE = 1.4;
+  /* v1.2.8 — 상세 시트가 열려 있을 때 좌측 엣지 뒤로가기 양보 폭은 시스템 제스처 존에 맞춘 24px만(30~48px 엄지 스와이프는 이전/다음 일기로) */
+  var DETAIL_EDGE_YIELD = 24;
+  function detailSheetOpen() { var r = $("#detailRoot"); return !!(r && !r.hidden); }
   var edgeBack = { active: false, dragging: false, source: null, id: null, pointerId: null, touchId: null, startX: 0, startY: 0, dx: 0, dy: 0, axis: null, ready: false, suppressClick: false, suppressTimer: null, lastFired: 0 };
   function touchById(list, id) {
     if (!list) return null;
@@ -1973,7 +1976,8 @@
       if (ev.touches.length !== 1) return;
       var t = (ev.changedTouches && ev.changedTouches[0]) || (ev.touches && ev.touches[0]);
       if (!t) return;
-      if (t.clientX > EDGE_ZONE) return;
+      /* v1.2.8 — 상세 시트가 열려 있으면 엣지 뒤로가기는 시스템 제스처 존(24px)만 사용 */
+      if (t.clientX > (detailSheetOpen() ? DETAIL_EDGE_YIELD : EDGE_ZONE)) return;
       if (edgeInputTarget(ev.target)) return; // 입력칸 위 드래그는 커서 이동 우선
       edgeBegin("touch", t.identifier, t.clientX, t.clientY);
     }, { capture: true, passive: true });
@@ -1996,7 +2000,7 @@
       if (lock.visible) return;
       if (ev.isPrimary === false) return;
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
-      if (ev.clientX > EDGE_ZONE) return;
+      if (ev.clientX > (detailSheetOpen() ? DETAIL_EDGE_YIELD : EDGE_ZONE)) return;
       if (edgeInputTarget(ev.target)) return;
       edgeBegin("pointer", ev.pointerId, ev.clientX, ev.clientY);
     }, true);
@@ -2061,6 +2065,11 @@
     if (detailRoot && !detailRoot.hidden && el.closest("#detailSheet")) {
       return { key: "detail", sheet: $("#detailSheet"), scroller: $("#detailSheet .detail-scroll"), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); }, head: ".detail-topbar" };
     }
+    /* v1.2.8 — 상세 슬라이드가 진행 중일 때 시트가 옆으로 비켜서 드러난 스크림(배경)을 터치해도 같은 제스처로 이어받는다
+       (빠른 연타에서 시트가 밀려난 쪽을 다시 터치해도 먹히지 않게) */
+    if (detailRoot && !detailRoot.hidden && detailSlideAnim && el.closest("#detailRoot .modal-backdrop")) {
+      return { key: "detail", sheet: $("#detailSheet"), scroller: $("#detailSheet .detail-scroll"), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); }, head: ".detail-topbar" };
+    }
     if (compRoot && !compRoot.hidden && el.closest("#composerSheet")) {
       return { key: "composer", sheet: $("#composerSheet"), scroller: $("#composerSheet .comp-scroll"), backdrop: compRoot.querySelector(".modal-backdrop"), close: function () { flushComposerOnExit("swipe-down"); }, head: ".comp-head" };
     }
@@ -2084,9 +2093,9 @@
     if (!t || !t.closest) return false;
     if (t.closest("input, textarea, select, [contenteditable='true'], [data-no-swipe]")) return false;
     if (t.closest(".detail-actions-bottom, .detail-topbar .dt-actions, .ai-actions")) return false; // 하단 버튼줄·상단 수정/삭제 버튼은 드래그 시작 제외
-    /* v1.2.7 — 상세 시트 좌우 스와이프(이전/다음 일기): 사진 갤러리 등 가로 스크롤 영역 안에서는 사진 넘기기에 양보 */
+    /* v1.2.8 — 상세 시트 좌우 스와이프(이전/다음 일기): '실제로 가로 스크롤 가능한'(scrollWidth > clientWidth + 2) 영역 위에서만 사진 넘기기에 양보.
+       사진 1장 히어로·스크롤 안 되는 .detail-photos·세로 갤러리 위에서는 일기 스와이프가 그대로 먹힌다. */
     if (ctx.key === "detail") {
-      if (t.closest(".detail-photos, [data-hscroll]")) return false;
       var hEl = t.nodeType === 1 ? t : t.parentElement;
       while (hEl && hEl !== ctx.sheet && hEl.nodeType === 1) {
         if (hEl.scrollWidth > hEl.clientWidth + 2) {
@@ -2166,34 +2175,72 @@
   function swipeSuppressNextClick() {
     swipeSuppressClick = true;
     if (swipeSuppressTimer) clearTimeout(swipeSuppressTimer);
-    swipeSuppressTimer = setTimeout(function () { swipeSuppressClick = false; swipeSuppressTimer = null; }, 350);
+    /* v1.2.8 — 합성 클릭 차단 창을 350ms → 220ms 로 좁혀 스와이프 직후 버튼 탭이 늦게 씹히지 않게 (버튼류는 아래 click 핸들러에서 무조건 통과) */
+    swipeSuppressTimer = setTimeout(function () { swipeSuppressClick = false; swipeSuppressTimer = null; }, 220);
+  }
+  /* v1.2.8 — 진행 중인 시트 전환(스냅백·상세 좌우 슬라이드)을 새 제스처가 이어받을 때:
+     현재 그려진 위치에서 애니메이션을 즉시 멈추고(transition none) 그 자리를 새 드래그 시작점(baseX/baseY)으로 넘긴다.
+     → 전환 중 다음 터치가 와도 버리지 않고 끊김 없이 그대로 이어 끌 수 있다(터치 씹힘 0). */
+  var detailAnimSeq = 0;
+  var detailSlideAnim = null; // { token, sheet } — 상세 좌우 1단계 슬라이드 추적
+  function sheetMotionFreeze(sheet, backdrop) {
+    if (!sheet || !sheet.style) return null;
+    var tr = sheet.style.transition || "";
+    if (!/transform/.test(tr)) return null;
+    var x = 0, y = 0;
+    try {
+      var cm = getComputedStyle(sheet).transform;
+      if (cm && cm !== "none") {
+        if (window.DOMMatrixReadOnly) { var M = new DOMMatrixReadOnly(cm); x = M.m41 || 0; y = M.m42 || 0; }
+        else { var mm = cm.match(/matrix\(([^)]+)\)/); if (mm) { var p = mm[1].split(","); x = parseFloat(p[4]) || 0; y = parseFloat(p[5]) || 0; } }
+      }
+    } catch (e) {}
+    if (swipeAnimTimer) { clearTimeout(swipeAnimTimer); swipeAnimTimer = null; }
+    if (detailSlideAnim && detailSlideAnim.sheet === sheet) detailSlideAnim = null; // 이전 전환 콜백 무효화
+    try { sheet.__sTok = (sheet.__sTok || 0) + 1; } catch (eT) {} // 이전 스냅백 transitionend 무효화
+    sheet.style.transition = "none";
+    sheet.style.transform = "translate3d(" + (+x).toFixed(2) + "px, " + (+y).toFixed(2) + "px, 0)";
+    sheet.style.opacity = "";
+    sheet.style.animation = "none";
+    if (backdrop) { backdrop.style.transition = "none"; backdrop.style.opacity = ""; }
+    return { x: +x || 0, y: +y || 0 };
   }
   function swipeBegin(source, id, x, y, target) {
     if (lock.visible) return;
-    if (x <= EDGE_ZONE) return; // 좌측 엣지 스와이프에 양보
     if (swipeClose) return;
     var ctx = swipeTargetOf(target);
     if (!ctx) return;
+    /* v1.2.8 — 상세 시트는 시스템 제스처 존(24px)만 좌측 엣지 뒤로가기에 양보 → 30~48px 엄지 스와이프도 이전/다음 일기로 먹힌다 */
+    var edgeMin = ctx.key === "detail" ? DETAIL_EDGE_YIELD : EDGE_ZONE;
+    if (x <= edgeMin) return;
     if (!swipeCanStart(target, ctx)) return;
+    var frozen = sheetMotionFreeze(ctx.sheet, ctx.backdrop);
     var now = swipeNow();
     swipeClose = {
       source: source, id: id, key: ctx.key, sheet: ctx.sheet, scroller: ctx.scroller, backdrop: ctx.backdrop, close: ctx.close,
       fromHead: swipeInHead(target, ctx), isDetail: ctx.key === "detail",
       startX: x, startY: y, lastX: x, lastY: y, lastT: now, startT: now,
-      dy: 0, vy: 0, dx: 0, vx: 0, px: 0, edge: null, rafId: 0, dragging: false, axis: null, started: false
+      dy: 0, vy: 0, dx: 0, vx: 0, px: 0, edge: null, rafId: 0, dragging: false, axis: null, started: false,
+      baseX: frozen ? frozen.x : 0, baseY: frozen ? frozen.y : 0, frozen: !!frozen, order: null, orderIdx: -1
     };
   }
   function swipeMove(x, y, ev) {
     var s = swipeClose; if (!s) return false;
     var dx = x - s.startX, dy = y - s.startY;
     if (!s.dragging) {
-      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return false;
+      var ax = Math.abs(dx), ay = Math.abs(dy);
+      if (ax < 6 && ay < 6) return false;
       if (s.axis === null) {
-        /* v1.2.7 — 상세 시트 방향 락(첫 10px): 가로 우세 |dx| > |dy| * 1.25 → 이전/다음 일기 스와이프,
-           그 외 세로 우세 dy > 0 && dy > |dx| * 1.15 → 기존 스크롤·쓸어내려 닫기. 대각선은 양쪽 다 양보. */
-        if (s.isDetail && Math.abs(dx) >= 10 && Math.abs(dx) > Math.abs(dy) * 1.25) s.axis = "x";
-        else if (dy > 0 && dy > Math.abs(dx) * 1.15) s.axis = "y";
-        else { swipeClose = null; return false; } // 위로 스크롤·대각선 이동은 정상 동작에 양보
+        /* v1.2.8 — 방향 락 최적화: 첫 8px 에서 |dx| > |dy| * 1.1 이면 바로 가로(이전/다음 일기) · dy > 0 && dy > |dx| * 1.1 이면 세로(스크롤·쓸어내려 닫기).
+           애매한 대각선은 16px 까지 보류했다가 우세 축으로 잡고, 위로 스크롤(dy < 0)만 즉시 양보한다.
+           (v1.2.7 은 첫 10px 에서 어느 조건도 안 맞으면 제스처를 통째로 버려서 느린/대각선 스와이프가 자주 씹혔다) */
+        if (s.isDetail && ax >= 8 && ax > ay * 1.1) s.axis = "x";
+        else if (dy > 0 && dy > ax * 1.1) s.axis = "y";
+        else if (dy < 0 && -dy > ax * 1.1) { swipeClose = null; return false; } // 위로 스크롤은 정상 동작에 양보
+        else if (ax < 16 && ay < 16) return false; // 아직 방향 판단 보류(천천히 시작해도 씹히지 않게)
+        else if (s.isDetail && ax >= ay) s.axis = "x";
+        else if (dy > 0 && dy >= ax) s.axis = "y";
+        else { swipeClose = null; return false; }
       }
       if (s.axis === "x") {
         if (state.detailId == null) { swipeClose = null; return false; }
@@ -2214,6 +2261,7 @@
     // 본문 최상단(scrollTop <= 0)에서 아래로 당김 → 브라우저 스크롤/오버스크롤 가로채기 차단
     if (!s.fromHead && s.scroller && s.scroller.scrollTop > 0) { swipeClose = null; swipeSnapBackCleanup(s); return false; }
     if (ev && ev.cancelable) { try { ev.preventDefault(); } catch (e) {} }
+    dy = s.baseY + dy; // v1.2.8 — 멈춰 잡은 전환 위치에서 이어 끌기
     if (dy < 0) dy = 0;
     var now = swipeNow(), dt = now - s.lastT;
     if (dt > 0) {
@@ -2224,11 +2272,20 @@
     swipeApplyDrag(s, dy);
     return true;
   }
-  /* v1.2.7 — 상세 시트 좌우 스와이프: 손가락을 따라 translate3d · 양 끝(가장 오래된/최근)에서는 고무줄 저항 */
+  /* v1.2.8 — 상세 시트 좌우 스와이프: 손가락을 따라 translate3d · 양 끝(가장 오래된/최근)에서는 고무줄 저항.
+     정렬 목록은 제스처 시작 때 1회만 만들어(order/orderIdx) touchmove 마다 전체 일기(3,000편+)를 다시 정렬하지 않는다. */
   var DETAIL_SWIPE_DIST = 64;
   var DETAIL_SWIPE_VEL = 0.45; // px/ms — 빠른 가로 플릭
   var DETAIL_SWIPE_FLICK_DIST = 28;
   var DETAIL_SWIPE_EDGE_RESIST = 0.32;
+  function detailSwipeAdj(s, dir) {
+    if (!s.order) {
+      s.order = detailOrderAsc();
+      s.orderIdx = s.order.findIndex(function (x) { return x.id === state.detailId; });
+    }
+    var ni = s.orderIdx + dir;
+    return (ni >= 0 && ni < s.order.length) ? s.order[ni] : null;
+  }
   function swipeMoveDetailX(s, x, dx) {
     var now = swipeNow(), dt = now - s.lastT;
     if (dt > 0) {
@@ -2237,15 +2294,16 @@
       s.lastX = x; s.lastT = now;
     }
     var dir = dx < 0 ? 1 : -1; // +1 = 더 최신(다음), -1 = 더 과거(이전)
-    var adj = detailAdjacent(state.detailId, dir);
-    s.edge = adj.entry ? null : (dir > 0 ? "newest" : "oldest");
+    var next = detailSwipeAdj(s, dir);
+    s.edge = next ? null : (dir > 0 ? "newest" : "oldest");
     s.dx = dx;
-    s.px = adj.entry ? dx : dx * DETAIL_SWIPE_EDGE_RESIST;
+    s.px = s.baseX + (next ? dx : dx * DETAIL_SWIPE_EDGE_RESIST);
     swipeScheduleFrame(s);
     return true;
   }
   function swipeSettleSnapBack(s, onDone) {
     /* transition 으로 translate3d(0,0,0) 복귀 → transitionend(또는 460ms 폴백) 때만 정리. 새 제스처가 시작되면 양보. */
+    var tok = (s.sheet.__sTok = (s.sheet.__sTok || 0) + 1);
     s.sheet.style.transition = "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
     if (s.backdrop) {
       s.backdrop.style.willChange = "opacity";
@@ -2258,6 +2316,7 @@
       if (ev && (ev.target !== s.sheet || ev.propertyName !== "transform")) return;
       if (settled) return; settled = true;
       try { s.sheet.removeEventListener("transitionend", onEnd); } catch (e) {}
+      if (s.sheet.__sTok !== tok) return; // v1.2.8 — 새 제스처가 이어받아 무효화된 전환
       clearTimeout(swipeAnimTimer);
       if (swipeClose && swipeClose.sheet === s.sheet) return; // 새 제스처가 이어받음
       swipeSnapBackCleanup(s);
@@ -2268,48 +2327,58 @@
   }
   function swipeFinishDetailX(s, cancelled) {
     var dx = s.dx || 0;
+    var px = s.px || 0;
     var idle = swipeNow() - s.lastT > 120;
     var vx = (cancelled || idle) ? 0 : s.vx;
     var dir = dx < 0 ? 1 : -1;
-    var adj = state.detailId != null ? detailAdjacent(state.detailId, dir) : { entry: null };
+    var nextEntry = state.detailId != null ? detailSwipeAdj(s, dir) : null;
     var flickOk = Math.abs(vx) >= DETAIL_SWIPE_VEL && Math.abs(dx) >= DETAIL_SWIPE_FLICK_DIST && (vx < 0) === (dx < 0);
-    var far = Math.abs(dx) >= DETAIL_SWIPE_DIST || flickOk;
+    var far = Math.abs(px) >= DETAIL_SWIPE_DIST || flickOk;
     swipeFlushFrame(s);
-    if (!cancelled && far && adj.entry) {
-      var w = s.sheet.getBoundingClientRect().width || 390;
-      var outX = -dir * Math.max(w, Math.abs(dx) + 40);
-      s.sheet.style.transition = "transform .2s cubic-bezier(.4, 0, .2, 1), opacity .2s ease";
-      s.sheet.style.transform = "translate3d(" + outX + "px, 0, 0)";
-      s.sheet.style.opacity = "0.35";
+    if (!cancelled && far && nextEntry) {
+      /* v1.2.8 — 1단계 경량 전환: (200ms 아웃 → 빈 화면 블랭크 → 200ms 인) 2단계를 없애고,
+         손을 뗀 현재 오프셋(px)에서 DOM 을 먼저 교체한 뒤 transform+opacity 만 1번에 140~190ms 로 제자리로 보낸다.
+         · 블랭크(빈 배경) 0ms · 전환 중 다음 터치는 sheetMotionFreeze 가 이어받는다 · R2 사진 로드는 전환이 끝난 뒤 hydrate. */
+      var sheet = s.sheet;
+      var w = sheet.getBoundingClientRect().width || 390;
+      var startPx = px;
+      var cap = Math.max(64, w * 0.92); // 화면 밖으로 완전히 나가지 않는 선까지만 그대로 이어서 출발(손을 뗀 위치에서 튐 0)
+      if (Math.abs(startPx) > cap) startPx = (startPx < 0 ? -cap : cap);
+      var minPx = -dir * 24; // 짧은 플릭도 방향이 보이도록 최소 이동량
+      if (Math.abs(startPx) < 24 || startPx * minPx < 0) startPx = minPx;
+      if (swipeAnimTimer) { clearTimeout(swipeAnimTimer); swipeAnimTimer = null; }
+      if (s.rafId) { cancelAnimationFrame(s.rafId); s.rafId = 0; }
+      var moved = detailStep(dir, { list: s.order, index: s.orderIdx, deferR2: true });
+      if (!moved) { swipeSnapBackCleanup(s); return; }
+      sheet.classList.remove("swipe-dragging"); // detail-swiping 은 will-change·backdrop-filter 끄기 위해 전환 끝까지 유지
+      sheet.style.animation = "none";
+      sheet.style.transition = "none";
+      sheet.style.transform = "translate3d(" + startPx.toFixed(2) + "px, 0, 0)";
+      sheet.style.opacity = "0.72";
+      void sheet.offsetWidth; // 시작 오프셋 확정
+      var dur = Math.round(Math.max(140, Math.min(190, 120 + Math.abs(startPx) * 0.35)));
+      var token = ++detailAnimSeq;
+      detailSlideAnim = { token: token, sheet: sheet };
       var finished = false;
-      var done = function () {
+      var onEnd = function (ev) {
+        if (ev && (ev.target !== sheet || ev.propertyName !== "transform")) return;
         if (finished) return; finished = true;
-        clearTimeout(swipeAnimTimer);
-        var moved = detailStep(dir);
-        if (!moved) { swipeSnapBackCleanup(s); return; }
-        var win = Math.min(72, w * 0.2);
-        s.sheet.classList.remove("swipe-dragging");
-        s.sheet.style.animation = "none";
-        s.sheet.style.transition = "none";
-        s.sheet.style.opacity = "";
-        s.sheet.style.transform = "translate3d(" + (dir * win).toFixed(1) + "px, 0, 0)";
-        void s.sheet.offsetWidth;
-        s.sheet.style.transition = "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)";
-        requestAnimationFrame(function () { s.sheet.style.transform = "translate3d(0, 0, 0)"; });
-        var settled = false;
-        var onIn = function (ev) {
-          if (ev && (ev.target !== s.sheet || ev.propertyName !== "transform")) return;
-          if (settled) return; settled = true;
-          try { s.sheet.removeEventListener("transitionend", onIn); } catch (e) {}
-          clearTimeout(swipeAnimTimer);
-          if (swipeClose && swipeClose.sheet === s.sheet) return;
-          swipeSnapBackCleanup(s);
-        };
-        swipeAnimTimer = setTimeout(onIn, 420);
-        try { s.sheet.addEventListener("transitionend", onIn); } catch (e) {}
+        try { sheet.removeEventListener("transitionend", onEnd); } catch (e) {}
+        if (swipeAnimTimer) { clearTimeout(swipeAnimTimer); swipeAnimTimer = null; }
+        if (!detailSlideAnim || detailSlideAnim.token !== token) return; // 새 제스처가 이어받음
+        detailSlideAnim = null;
+        if (swipeClose && swipeClose.sheet === sheet) return;
+        swipeSnapBackCleanup(s);
+        hydrateR2Photos(sheet); // R2 사진은 슬라이드가 끝난 뒤 가볍게 붙인다
       };
-      swipeAnimTimer = setTimeout(done, 205);
-      try { s.sheet.addEventListener("transitionend", done, { once: true }); } catch (e2) {}
+      sheet.style.transition = "transform " + dur + "ms cubic-bezier(0.22, 1, 0.36, 1), opacity " + Math.round(dur * 0.8) + "ms ease-out";
+      requestAnimationFrame(function () {
+        if (!detailSlideAnim || detailSlideAnim.token !== token) return;
+        sheet.style.transform = "translate3d(0, 0, 0)";
+        sheet.style.opacity = "1";
+      });
+      swipeAnimTimer = setTimeout(onEnd, dur + 120);
+      try { sheet.addEventListener("transitionend", onEnd); } catch (e2) {}
     } else {
       swipeSettleSnapBack(s);
       if (!cancelled && s.edge) toast(s.edge === "oldest" ? "가장 오래된 일기예요" : "가장 최근 일기예요", { icon: "info" });
@@ -2320,7 +2389,15 @@
     if (source !== s.source) return;
     if (id !== undefined && s.id !== undefined && id !== s.id) return;
     swipeClose = null;
-    if (!s.dragging) return;
+    if (!s.dragging) {
+      /* v1.2.8 — 진행 중이던 전환을 붙잡아 멈춘 뒤 움직임 없이 손만 뗀 경우: 멈춘 자리에서 부드럽게 제자리로 */
+      if (s.frozen && (Math.abs(s.baseX) > 0.5 || Math.abs(s.baseY) > 0.5)) {
+        s.dragging = true; s.axis = "y"; s.dy = s.baseY; s.px = s.baseX; s.dx = 0; s.edge = null;
+        swipeSuppressNextClick();
+        swipeSettleSnapBack(s);
+      }
+      return;
+    }
     swipeSuppressNextClick();
     if (s.axis === "x") { swipeFinishDetailX(s, cancelled); return; }
     var dy = s.dy || 0;
@@ -2400,9 +2477,16 @@
       if (!s || s.source !== "pointer" || ev.pointerId !== s.id) return;
       swipeFinish("pointer", ev.pointerId, true);
     });
-    /* 드래그 후 따라오는 합성 클릭 1회만 막기 (탭은 그대로 통과) */
+    /* 드래그 후 따라오는 합성 클릭 1회만 막기 (탭은 그대로 통과)
+       v1.2.8 — 버튼·링크 같은 실제 조작 대상 탭은 스와이프 직후라도 절대 삼키지 않는다("가끔 터치가 안 먹힌다" 수정) */
     window.addEventListener("click", function (ev) {
       if (!swipeSuppressClick) return;
+      var el = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+      if (el && el.closest && el.closest("button, a[href], input, textarea, select, [role='button'], [data-no-swipe]")) {
+        swipeSuppressClick = false;
+        if (swipeSuppressTimer) { clearTimeout(swipeSuppressTimer); swipeSuppressTimer = null; }
+        return;
+      }
       ev.preventDefault(); ev.stopPropagation();
       swipeSuppressClick = false;
       if (swipeSuppressTimer) { clearTimeout(swipeSuppressTimer); swipeSuppressTimer = null; }
@@ -2410,6 +2494,7 @@
     /* 앱 전환·포커스 상실 시 진행 중 제스처 해제(상태 고착 방지) */
     window.addEventListener("blur", function () {
       if (swipeClose) { var s = swipeClose; swipeClose = null; try { swipeResetStyles(s); } catch (e) {} }
+      if (detailSlideAnim) detailSlideAnim = null;
       if (edgeBack.active) { edgeBack.active = false; edgeBack.dragging = false; edgeBack.source = null; edgeBack.id = null; edgeIndReset(); }
     });
   }
@@ -4434,12 +4519,18 @@
     var ni = idx + dir;
     return { entry: (ni >= 0 && ni < list.length) ? list[ni] : null, index: idx, total: list.length };
   }
-  function detailStep(dir) {
+  function detailStep(dir, from) {
     if (state.detailId == null) return null;
-    var adj = detailAdjacent(state.detailId, dir);
+    var adj;
+    if (from && from.list) { // v1.2.8 — 제스처 중 캐시해 둔 정렬 목록 재사용(전체 재정렬 0)
+      var ni = from.index + dir;
+      adj = { entry: (ni >= 0 && ni < from.list.length) ? from.list[ni] : null, index: from.index, total: from.list.length };
+    } else {
+      adj = detailAdjacent(state.detailId, dir);
+    }
     if (!adj.entry) return null;
     state.detailId = adj.entry.id;
-    renderDetail();
+    renderDetail({ deferR2: !!(from && from.deferR2) });
     var sc = $("#detailSheet .detail-scroll"); if (sc) sc.scrollTop = 0;
     return adj.entry;
   }
@@ -4496,7 +4587,8 @@
     state.memDate = today.slice(0, 4) + "-" + pick; state.memYear = null; renderMemories();
     return state.memDate;
   }
-  function renderDetail() {
+  function renderDetail(opts) {
+    var deferR2 = !!(opts && opts.deferR2); // v1.2.8 — 좌우 스와이프 전환 중에는 R2 presign 로드를 전환 끝난 뒤로 미룬다
     var e = state.entries.find(function (x) { return x.id === state.detailId; });
     if (!e) { closeDetail(); return; }
     var sheet = $("#detailSheet");
@@ -4506,7 +4598,7 @@
     if (ph.length) {
       /* v1.1.6 — 상세 히어로는 1600px fullSrc 우선. 로컬이 없고 r2Key만 있으면 R2에서 presignGet으로 불러온다. */
       var heroRemote = !(ph[0].fullSrc || ph[0].src) && !!ph[0].r2Key;
-      hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + (heroRemote ? " is-r2" : "") + '">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt }) + (heroRemote ? r2NoteHtml() : "") + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
+      hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + (heroRemote ? " is-r2" : "") + '">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt, decoding: "async" }) + (heroRemote ? r2NoteHtml() : "") + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
     } else {
       hero = '<div class="detail-hero no-photo"></div>';
     }
@@ -4520,7 +4612,7 @@
     var bodyHtml = paras.length ? paras.map(function (p) { return "<p>" + esc(p).replace(/\n/g, "<br>") + "</p>"; }).join("") : '<p style="color:var(--text-3)">내용이 없어요.</p>';
     var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x) {
       var xRemote = !(x.fullSrc || x.src) && !!x.r2Key;
-      return '<figure style="margin:0;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--surface-2)">' + photoImgHtml(x, { hi: true, alt: x.alt, style: "width:100%;height:100%;object-fit:cover" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<figcaption class="ai-badge ai-badge-gallery">AI 삽화</figcaption>' : "") + '</figure>';
+      return '<figure style="margin:0;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--surface-2)">' + photoImgHtml(x, { hi: true, alt: x.alt, decoding: "async", style: "width:100%;height:100%;object-fit:cover" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<figcaption class="ai-badge ai-badge-gallery">AI 삽화</figcaption>' : "") + '</figure>';
     }).join("") + "</div>" : "";
     var rawPhotos = e.photos || [];
     /* v1.1.6 — 사진마다 [고화질 저장] 버튼: R2 1600px(presignGet) → 로컬 fullSrc → src 순 폴백 */
@@ -4574,7 +4666,7 @@
       "</div>" + revBox +
       "</div></div>";
     /* v1.2.7 — 하단 고정 [수정·삭제] 바 삭제: 상단 우측 ✏️(#detailEditBtn)·🗑️(#detailDeleteBtn) 아이콘과 중복 → 본문 스크롤 영역이 하단 안전영역까지 넓어진다 */
-    hydrateR2Photos(sheet);
+    if (!deferR2) hydrateR2Photos(sheet);
   }
   function deleteEntryFlow(id, opts) {
     opts = opts || {};
@@ -6912,7 +7004,7 @@
     // v1.1.1 진단 훅
     themeApi: { set: setTheme, resolved: resolvedTheme, current: function () { return state.prefs.theme; } },
     fontApi: { get: function () { return state.fontScale; }, set: setFontScale, step: stepFontScale },
-    edgeApi: { action: edgeBackAction, tabHistory: function () { return tabHistory.slice(); }, state: edgeBack, zone: EDGE_ZONE, dist: EDGE_DIST, slope: EDGE_SLOPE, flushComposer: flushComposerOnExit },
+    edgeApi: { action: edgeBackAction, tabHistory: function () { return tabHistory.slice(); }, state: edgeBack, zone: EDGE_ZONE, dist: EDGE_DIST, slope: EDGE_SLOPE, flushComposer: flushComposerOnExit, detailYield: DETAIL_EDGE_YIELD },
     // v1.1.5 진단 훅 — 통합 히스토리 가드 · 날짜 이동/선택 팝업
     navApi: {
       state: function () { return { active: navGuard.active, armed: navGuard.exitArmedUntil > Date.now(), exitArmedUntil: navGuard.exitArmedUntil, historyState: (function () { try { return history.state; } catch (e) { return null; } })(), historyLength: history.length }; },
@@ -6925,7 +7017,13 @@
       monthYmAdd: monthYmAdd
     },
     memPickApi: { open: openMemPick, close: closeMemPick, apply: applyMemPick },
-    swipeApi: { dist: SWIPE_CLOSE_DIST, vel: SWIPE_CLOSE_VEL, flickDist: SWIPE_CLOSE_FLICK_DIST, zone: EDGE_ZONE, state: function () { return swipeClose ? { source: swipeClose.source, key: swipeClose.key, dragging: swipeClose.dragging, dy: swipeClose.dy, vy: swipeClose.vy, startX: swipeClose.startX, startY: swipeClose.startY, fromHead: swipeClose.fromHead } : null; } },
+    swipeApi: {
+      dist: SWIPE_CLOSE_DIST, vel: SWIPE_CLOSE_VEL, flickDist: SWIPE_CLOSE_FLICK_DIST, zone: EDGE_ZONE, detailEdgeYield: DETAIL_EDGE_YIELD,
+      detailDist: DETAIL_SWIPE_DIST, detailVel: DETAIL_SWIPE_VEL, detailFlick: DETAIL_SWIPE_FLICK_DIST,
+      // v1.2.8 — 상세 좌우 전환 1단계 슬라이드 상태(새 제스처가 이어받으면 즉시 null)
+      detailAnim: function () { return detailSlideAnim ? { token: detailSlideAnim.token, sheet: detailSlideAnim.sheet === $("#detailSheet") } : null; },
+      state: function () { return swipeClose ? { source: swipeClose.source, key: swipeClose.key, dragging: swipeClose.dragging, dy: swipeClose.dy, vy: swipeClose.vy, startX: swipeClose.startX, startY: swipeClose.startY, fromHead: swipeClose.fromHead, px: swipeClose.px, baseX: swipeClose.baseX, frozen: swipeClose.frozen, orderReady: !!swipeClose.order } : null; }
+    },
     monthlyApi: { get: function () { return deepCopy(state.monthly); }, due: monthlyBackupDue, run: maybeRunMonthlyBackup, setEnabled: setMonthlyEnabled, file: MONTHLY_BACKUP_FILE },
     // v1.1.3(asset) AI 삽화 진단 훅
     aiApi: {
