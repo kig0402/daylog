@@ -1,5 +1,13 @@
 /* ============================================================
-   데이로그(DayLog) v1.1.1 — app.js
+   데이로그(DayLog) v1.2.9 — app.js
+   - v1.2.9 (asset — 웹 전용):
+       ① Day One .zip(JSON + photos/ 폴더) 사진 자동 가져오기 — File.slice() 로 EOCD·중앙 디렉터리만 읽어 인덱싱(ZIP64 지원),
+          사진 1장씩 DecompressionStream('deflate-raw') 해제 → 400px/1600px WebP → Cloudflare R2 업로드 →
+          기존 일기(uuid 일치·내용 100% 보존)에 없는 사진만 연결 / 새 일기는 함께 생성 · dayoneMd5 로 재실행 멱등 · 중단·이어받기
+          Firestore에는 r2Key + dayoneMd5 + thumb(400px, 문서 900KB 안전 시도 시에만) + 메타만
+       ② 상세 3패널 캐러셀 [이전 | 현재 | 다음] — 손가락 dx 를 따라 트랙이 통째로 이어지며 움직이고,
+          손을 놓으면 cubic-bezier(0.22, 1, 0.36, 1) 220ms 로 이웃 패널/제자리 정착(스프링 튕김 0) → transitionend 에서
+          패널 DOM 노드 한 칸 재사용·리드로잉 0 리셋 + 새 인접 패널 1개만 렌더 · 양 끝은 dx*0.25 감쇠 + 토스트
    - 4탭(목록/캘린더/추억/설정·백업) · 작성/상세/휴지통 · 라이트/다크
    - v1.0.1: 기상청(KMA) 날씨 연동·일기별 스냅샷 · 3패널 캘린더 스와이프 · 전체 일기 PDF 내보내기
    - v1.1.0:
@@ -61,7 +69,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.8";
+  var APP_VERSION = "1.2.9";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -792,7 +800,13 @@
   }
   /* Firestore 문서에는 사진 원본(dataURL)을 절대 넣지 않는다(1MB 문서 제한·용량 보호).
      로컬 사진은 IndexedDB/R2에만 두고, 원격에는 ref/r2Key/메타만 보관한다.
-     v1.1.6 — 1600px 본문용 fullSrc(dataURL)도 여기에 절대 포함하지 않는다(허용 필드만 골라 담는 화이트리스트 구조). */
+     v1.1.6 — 1600px 본문용 fullSrc(dataURL)도 여기에 절대 포함하지 않는다(허용 필드만 골라 담는 화이트리스트 구조).
+     v1.2.9 — Day One ZIP에서 연결한 사진은 r2Key · dayoneMd5 · thumb(400px 썸네일, 문서 크기 안전할 때만) · 메타만 보관한다.
+     같은 일기 항목이 이미 dayoneMd5 사진을 가지고 있으면 재실행 시 중복 연결을 건너뛴다. */
+  var FIRESTORE_DOC_SAFE_BYTES = 900 * 1024; // Firestore 1MB(1,048,576 bytes) 한도 아래 안전 여유
+  function jsonByteLength(o) {
+    try { var s = JSON.stringify(o); if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(s).length; return s.length; } catch (e) { return 0; }
+  }
   function cloudPhotos(photos) {
     return (photos || []).map(function (p) {
       if (typeof p === "string") return { ref: p };
@@ -807,11 +821,17 @@
       if (p.alt) o.alt = String(p.alt).slice(0, 200);
       if (p.badge) o.badge = String(p.badge).slice(0, 40);
       if (p.isAiIllustration) { o.isAiIllustration = true; if (p.aiStyle) o.aiStyle = String(p.aiStyle).slice(0, 24); }
+      /* v1.2.9 — Day One ZIP 사진 메타(r2Key + dayoneMd5 + thumb + 메타). fullSrc(1600px)는 절대 넣지 않는다. */
+      if (p.dayoneMd5) {
+        o.dayoneMd5 = String(p.dayoneMd5).toLowerCase().slice(0, 64);
+        if (p.dayoneType) o.dayoneType = String(p.dayoneType).slice(0, 16);
+        if (p.r2Key && typeof p.src === "string" && p.src.indexOf("data:") === 0 && p.src.indexOf("data:image/") === 0) o.thumb = p.src;
+      }
       return o;
     }).filter(Boolean);
   }
   function cloudSerializeEntry(e, deletedAt, purgeAt) {
-    return cleanUndefined({
+    var doc = cleanUndefined({
       id: e.id, uuid: e.uuid || null, source: e.source || "daylog",
       date: e.date, time: e.time || "", title: e.title || "", body: e.body || "", location: e.location || "",
       weather: e.weather ? cloudWeather(e.weather) : null,
@@ -823,6 +843,19 @@
       deletedAt: deletedAt || null, purgeAt: purgeAt || null,
       sample: false
     });
+    /* v1.2.9 — Day One thumb(400px dataURL)이 여러 장 붙어 문서가 Firestore 1MB 한도를 넘지 않도록
+       전체 문서 크기를 재어 안전 한도(900KB)를 넘으면 큰 thumb부터 빼고 r2Key만 남긴다. */
+    if (doc.photos && doc.photos.length && doc.photos.some(function (p) { return p && p.thumb; })) {
+      var guard = 0;
+      while (jsonByteLength(doc) > FIRESTORE_DOC_SAFE_BYTES && guard < 500) {
+        guard++;
+        var big = -1, bigLen = -1;
+        for (var i = 0; i < doc.photos.length; i++) { var tp = doc.photos[i] && doc.photos[i].thumb; if (typeof tp === "string" && tp.length > bigLen) { bigLen = tp.length; big = i; } }
+        if (big < 0) break;
+        delete doc.photos[big].thumb;
+      }
+    }
+    return doc;
   }
   function cloudDocToEntry(docId, rd) {
     if (!rd || !rd.id && !rd.date) return null;
@@ -833,7 +866,14 @@
       if (!p || typeof p !== "object") return;
       if (p.ref) { photos.push(p.ref); return; }
       if (p.src) { photos.push({ src: p.src, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "" }); return; }
-      if (p.r2Key) { photos.push({ r2Key: p.r2Key, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "" }); return; }
+      if (p.r2Key) {
+        /* v1.2.9 — Day One ZIP 사진: thumb(400px)은 목록용 src(remoteThumb)로, dayoneMd5는 중복 연결 판별에 쓴다. */
+        var rth = (typeof p.thumb === "string" && p.thumb.indexOf("data:image/") === 0) ? p.thumb : "";
+        var rp = { r2Key: p.r2Key, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "" };
+        if (rth) { rp.src = rth; rp.remoteThumb = true; }
+        if (p.dayoneMd5) { rp.dayoneMd5 = String(p.dayoneMd5).toLowerCase(); if (p.dayoneType) rp.dayoneType = String(p.dayoneType); }
+        photos.push(rp); return;
+      }
       extraRefs++;
     });
     return {
@@ -1277,14 +1317,16 @@
   function photoSourceInfo(p) {
     if (typeof p === "string") {
       var m = PHOTOS[p];
-      return m ? { src: m.src, fullSrc: "", r2Key: "", alt: m.alt || "사진", isAiIllustration: false } : null;
+      return m ? { src: m.src, fullSrc: "", r2Key: "", alt: m.alt || "사진", isAiIllustration: false, remoteThumb: false } : null;
     }
     if (!p || typeof p !== "object") return null;
     var src = typeof p.src === "string" ? p.src : "";
     var fullSrc = typeof p.fullSrc === "string" ? p.fullSrc : "";
     var r2Key = typeof p.r2Key === "string" ? p.r2Key : "";
     if (!src && !fullSrc && !r2Key) return null;
-    return { src: src, fullSrc: fullSrc, r2Key: r2Key, alt: p.alt || "사진", isAiIllustration: !!p.isAiIllustration };
+    /* v1.2.9 — 다른 기기에서 Firestore로 받은 Day One 사진: src는 400px 썸네일(thumb), 원본은 R2 1600px.
+       목록은 썸네일을 바로 쓰고, 상세(hi)는 R2에서 1600px를 불러온다(remoteThumb). */
+    return { src: src, fullSrc: fullSrc, r2Key: r2Key, alt: p.alt || "사진", isAiIllustration: !!p.isAiIllustration, remoteThumb: !!p.remoteThumb };
   }
   function resolvePhoto(p) { return photoSourceInfo(p); }
   function entryPhotos(e) { return (e.photos || []).map(resolvePhoto).filter(Boolean); }
@@ -1334,7 +1376,9 @@
     var alt = esc(opts.alt != null ? opts.alt : ((ph && ph.alt) || "사진"));
     var extra = (opts.loading ? ' loading="' + opts.loading + '"' : "") + (opts.decoding === "async" ? ' decoding="async"' : "") + (opts.style ? ' style="' + opts.style + '"' : "");
     if (!ph) return "";
-    var local = opts.hi ? (ph.fullSrc || ph.src || "") : (ph.src || ph.fullSrc || "");
+    /* v1.2.9 — remoteThumb(다른 기기에서 받은 400px 썸네일)은 상세(hi)에서 쓰지 않고 R2 1600px를 불러온다. */
+    var hiOnlySkipSrc = !!opts.hi && ph.remoteThumb && !!ph.r2Key;
+    var local = opts.hi ? (ph.fullSrc || (hiOnlySkipSrc ? "" : ph.src) || "") : (ph.src || ph.fullSrc || "");
     if (local) return '<img' + (cls ? ' class="' + cls + '"' : "") + ' src="' + esc(local) + '" alt="' + alt + '"' + extra + ">";
     if (ph.r2Key) return '<img class="' + (cls + " r2-remote r2-pending").trim() + '" src="' + R2_PLACEHOLDER_SRC + '" data-r2key="' + esc(ph.r2Key) + '" alt="' + alt + '"' + extra + ">";
     return "";
@@ -2063,12 +2107,11 @@
       return { key: "ai", sheet: $("#aiSheet"), scroller: $("#aiSheet .ai-scroll"), backdrop: aiRootEl.querySelector(".modal-backdrop"), close: function () { closeAiIllustration("swipe-down"); }, head: ".ai-head" };
     }
     if (detailRoot && !detailRoot.hidden && el.closest("#detailSheet")) {
-      return { key: "detail", sheet: $("#detailSheet"), scroller: $("#detailSheet .detail-scroll"), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); }, head: ".detail-topbar" };
+      return { key: "detail", sheet: $("#detailSheet"), scroller: detailCurrPanelEl(), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); }, head: ".detail-topbar" };
     }
-    /* v1.2.8 — 상세 슬라이드가 진행 중일 때 시트가 옆으로 비켜서 드러난 스크림(배경)을 터치해도 같은 제스처로 이어받는다
-       (빠른 연타에서 시트가 밀려난 쪽을 다시 터치해도 먹히지 않게) */
-    if (detailRoot && !detailRoot.hidden && detailSlideAnim && el.closest("#detailRoot .modal-backdrop")) {
-      return { key: "detail", sheet: $("#detailSheet"), scroller: $("#detailSheet .detail-scroll"), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); }, head: ".detail-topbar" };
+    /* v1.2.8 — 상세 슬라이드가 진행 중일 때 시트가 옆으로 비켜서 드러난 스크림(배경)을 터치해도 같은 제스처로 이어받는다 */
+    if (detailRoot && !detailRoot.hidden && detailCar.anim && el.closest("#detailRoot .modal-backdrop")) {
+      return { key: "detail", sheet: $("#detailSheet"), scroller: detailCurrPanelEl(), backdrop: detailRoot.querySelector(".modal-backdrop"), close: function () { closeDetail(); }, head: ".detail-topbar" };
     }
     if (compRoot && !compRoot.hidden && el.closest("#composerSheet")) {
       return { key: "composer", sheet: $("#composerSheet"), scroller: $("#composerSheet .comp-scroll"), backdrop: compRoot.querySelector(".modal-backdrop"), close: function () { flushComposerOnExit("swipe-down"); }, head: ".comp-head" };
@@ -2146,7 +2189,12 @@
     s.rafId = 0;
     try {
       if (s.axis === "x") {
-        s.sheet.style.transform = "translate3d(" + (s.px || 0).toFixed(1) + "px, 0, 0)";
+        /* v1.2.9 — 상세 3패널 트랙 전체를 translate3d(-100% + dx) 로 이동 (시트 자체는 제자리) */
+        if (detailCar.track) {
+          detailCar.x = (typeof s.carX === "number") ? s.carX : (-(s.carW || detailViewportW()) + (s.px || 0));
+          detailCar.track.style.transition = "none";
+          detailCar.track.style.transform = "translate3d(" + detailCar.x.toFixed(2) + "px, 0, 0)";
+        }
       } else {
         s.sheet.style.transform = "translate3d(0, " + (s.dy || 0).toFixed(1) + "px, 0)";
         if (s.backdrop) s.backdrop.style.opacity = String(Math.max(0.08, 1 - (s.dy || 0) / 360).toFixed(3));
@@ -2178,11 +2226,9 @@
     /* v1.2.8 — 합성 클릭 차단 창을 350ms → 220ms 로 좁혀 스와이프 직후 버튼 탭이 늦게 씹히지 않게 (버튼류는 아래 click 핸들러에서 무조건 통과) */
     swipeSuppressTimer = setTimeout(function () { swipeSuppressClick = false; swipeSuppressTimer = null; }, 220);
   }
-  /* v1.2.8 — 진행 중인 시트 전환(스냅백·상세 좌우 슬라이드)을 새 제스처가 이어받을 때:
+  /* v1.2.8 — 진행 중인 시트 전환(스냅백·상세 아래로 닫기)을 새 제스처가 이어받을 때:
      현재 그려진 위치에서 애니메이션을 즉시 멈추고(transition none) 그 자리를 새 드래그 시작점(baseX/baseY)으로 넘긴다.
-     → 전환 중 다음 터치가 와도 버리지 않고 끊김 없이 그대로 이어 끌 수 있다(터치 씹힘 0). */
-  var detailAnimSeq = 0;
-  var detailSlideAnim = null; // { token, sheet } — 상세 좌우 1단계 슬라이드 추적
+     (v1.2.9 — 상세 좌우 이동은 3패널 트랙 캐러셀(detailCarFreeze)이 따로 이어받는다) */
   function sheetMotionFreeze(sheet, backdrop) {
     if (!sheet || !sheet.style) return null;
     var tr = sheet.style.transition || "";
@@ -2196,7 +2242,6 @@
       }
     } catch (e) {}
     if (swipeAnimTimer) { clearTimeout(swipeAnimTimer); swipeAnimTimer = null; }
-    if (detailSlideAnim && detailSlideAnim.sheet === sheet) detailSlideAnim = null; // 이전 전환 콜백 무효화
     try { sheet.__sTok = (sheet.__sTok || 0) + 1; } catch (eT) {} // 이전 스냅백 transitionend 무효화
     sheet.style.transition = "none";
     sheet.style.transform = "translate3d(" + (+x).toFixed(2) + "px, " + (+y).toFixed(2) + "px, 0)";
@@ -2215,13 +2260,16 @@
     if (x <= edgeMin) return;
     if (!swipeCanStart(target, ctx)) return;
     var frozen = sheetMotionFreeze(ctx.sheet, ctx.backdrop);
+    var carFrozen = ctx.key === "detail" ? detailCarFreeze() : null; // v1.2.9 — 정착 중인 3패널 트랙을 그려진 위치에서 멈춰 이어받기
     var now = swipeNow();
     swipeClose = {
       source: source, id: id, key: ctx.key, sheet: ctx.sheet, scroller: ctx.scroller, backdrop: ctx.backdrop, close: ctx.close,
       fromHead: swipeInHead(target, ctx), isDetail: ctx.key === "detail",
       startX: x, startY: y, lastX: x, lastY: y, lastT: now, startT: now,
       dy: 0, vy: 0, dx: 0, vx: 0, px: 0, edge: null, rafId: 0, dragging: false, axis: null, started: false,
-      baseX: frozen ? frozen.x : 0, baseY: frozen ? frozen.y : 0, frozen: !!frozen, order: null, orderIdx: -1
+      baseX: frozen ? frozen.x : 0, baseY: frozen ? frozen.y : 0, frozen: !!frozen, order: null, orderIdx: -1,
+      carBase: carFrozen ? carFrozen.x : null, carW: ctx.key === "detail" ? detailViewportW() : 0,
+      carResume: carFrozen ? carFrozen.resumeTarget : null, carMoved: !!(carFrozen && carFrozen.moved)
     };
   }
   function swipeMove(x, y, ev) {
@@ -2243,10 +2291,11 @@
         else { swipeClose = null; return false; }
       }
       if (s.axis === "x") {
-        if (state.detailId == null) { swipeClose = null; return false; }
+        if (state.detailId == null || s.key !== "detail" || !detailCar.track) { swipeClose = null; return false; }
         s.dragging = true; s.lastX = x; s.lastT = swipeNow();
         s.sheet.classList.add("swipe-dragging", "detail-swiping");
         s.sheet.style.animation = "none"; s.sheet.style.transition = "none";
+        try { s.sheet.style.transform = "none"; } catch (eTf) {}
       } else {
         if (s.axis !== "y") return false;
         if (!s.fromHead && s.scroller && s.scroller.scrollTop > 0) { swipeClose = null; return false; } // 스크롤된 본문은 정상 스크롤 우선
@@ -2272,20 +2321,15 @@
     swipeApplyDrag(s, dy);
     return true;
   }
-  /* v1.2.8 — 상세 시트 좌우 스와이프: 손가락을 따라 translate3d · 양 끝(가장 오래된/최근)에서는 고무줄 저항.
-     정렬 목록은 제스처 시작 때 1회만 만들어(order/orderIdx) touchmove 마다 전체 일기(3,000편+)를 다시 정렬하지 않는다. */
-  var DETAIL_SWIPE_DIST = 64;
-  var DETAIL_SWIPE_VEL = 0.45; // px/ms — 빠른 가로 플릭
+  /* v1.2.9 — 상세 3패널 캐러셀 드래그: 트랙 전체를 손가락 dx 에 1:1 로 움직인다.
+     손을 놓으면 s.px(중앙 기준 상대 오프셋 px) · s.dx · s.vx 로 정착 방향을 정하고, detailCarSettle 이 케이크 없이 정착한다.
+     양 끝(가장 오래된/가장 최근)은 없는 쪽 패널을 밀 수 없으니 dx * 0.25 로 부드럽게 감쇄한다. */
+  var DETAIL_SWIPE_DIST = 64;             // 임계 상한(실제 임계 = min(64, 뷰포트폭 * 0.18))
+  var DETAIL_SWIPE_DIST_RATIO = 0.18;
+  var DETAIL_SWIPE_VEL = 0.45;           // px/ms — 빠른 가로 플릭
   var DETAIL_SWIPE_FLICK_DIST = 28;
-  var DETAIL_SWIPE_EDGE_RESIST = 0.32;
-  function detailSwipeAdj(s, dir) {
-    if (!s.order) {
-      s.order = detailOrderAsc();
-      s.orderIdx = s.order.findIndex(function (x) { return x.id === state.detailId; });
-    }
-    var ni = s.orderIdx + dir;
-    return (ni >= 0 && ni < s.order.length) ? s.order[ni] : null;
-  }
+  var DETAIL_SWIPE_EDGE_RESIST = 0.25;   // 경계 감쇠
+  function detailSwipeThreshold(W) { return Math.min(DETAIL_SWIPE_DIST, W * DETAIL_SWIPE_DIST_RATIO); }
   function swipeMoveDetailX(s, x, dx) {
     var now = swipeNow(), dt = now - s.lastT;
     if (dt > 0) {
@@ -2293,11 +2337,17 @@
       s.vx = s.vx ? (s.vx * 0.5 + inst * 0.5) : inst;
       s.lastX = x; s.lastT = now;
     }
-    var dir = dx < 0 ? 1 : -1; // +1 = 더 최신(다음), -1 = 더 과거(이전)
-    var next = detailSwipeAdj(s, dir);
-    s.edge = next ? null : (dir > 0 ? "newest" : "oldest");
+    var W = s.carW || detailViewportW();
+    var base = (s.carBase != null) ? s.carBase : -W;   // 손을 뗀(또는 멈춰 잡은) 트랙 위치
+    var raw = base + dx;                                // 트랙의 목표 위치(px)
+    var leftLim = detailCar.ids[2] ? -2 * W : -W;       // 다음/이전 패널이 없는 쪽은 더 못 감
+    var rightLim = detailCar.ids[0] ? 0 : -W;
+    s.edge = null;
+    if (raw < leftLim) { raw = leftLim + (raw - leftLim) * DETAIL_SWIPE_EDGE_RESIST; s.edge = "newest"; }
+    else if (raw > rightLim) { raw = rightLim + (raw - rightLim) * DETAIL_SWIPE_EDGE_RESIST; s.edge = "oldest"; }
     s.dx = dx;
-    s.px = s.baseX + (next ? dx : dx * DETAIL_SWIPE_EDGE_RESIST);
+    s.carX = raw;
+    s.px = raw + W;
     swipeScheduleFrame(s);
     return true;
   }
@@ -2325,63 +2375,27 @@
     swipeAnimTimer = setTimeout(onEnd, 460);
     try { s.sheet.addEventListener("transitionend", onEnd); } catch (e) {}
   }
+  /* v1.2.9 — 상세 3패널 캐러셀 정착 판정(손가락 이동량 dx 기준):
+     이번 터치에서 손가락이 min(64px, 뷰포트*0.18) 이상 움직였거나 빠른 플릭이면 그 방향의 이웃 패널로,
+     아니면(또는 양 끝 경계) 스프링 튕김 없는 cubic-bezier(0.22, 1, 0.36, 1) 220ms 로 제자리(-100%) 정착한다.
+     전환 도중 새 터치가 이어받을 때는 detailCarFreeze 가 앞선 이동을 논리적으로 먼저 반영(shift)해 두므로
+     연타 스와이프도 한 번에 한 칸씩 정확히 누적된다. */
   function swipeFinishDetailX(s, cancelled) {
+    var W = s.carW || detailViewportW();
     var dx = s.dx || 0;
-    var px = s.px || 0;
     var idle = swipeNow() - s.lastT > 120;
     var vx = (cancelled || idle) ? 0 : s.vx;
-    var dir = dx < 0 ? 1 : -1;
-    var nextEntry = state.detailId != null ? detailSwipeAdj(s, dir) : null;
+    var dir = dx < -0.5 ? 1 : (dx > 0.5 ? -1 : 0);
+    var thr = detailSwipeThreshold(W);
     var flickOk = Math.abs(vx) >= DETAIL_SWIPE_VEL && Math.abs(dx) >= DETAIL_SWIPE_FLICK_DIST && (vx < 0) === (dx < 0);
-    var far = Math.abs(px) >= DETAIL_SWIPE_DIST || flickOk;
+    var far = Math.abs(dx) >= thr || flickOk;
+    var can = dir > 0 ? !!detailCar.ids[2] : (dir < 0 ? !!detailCar.ids[0] : false);
     swipeFlushFrame(s);
-    if (!cancelled && far && nextEntry) {
-      /* v1.2.8 — 1단계 경량 전환: (200ms 아웃 → 빈 화면 블랭크 → 200ms 인) 2단계를 없애고,
-         손을 뗀 현재 오프셋(px)에서 DOM 을 먼저 교체한 뒤 transform+opacity 만 1번에 140~190ms 로 제자리로 보낸다.
-         · 블랭크(빈 배경) 0ms · 전환 중 다음 터치는 sheetMotionFreeze 가 이어받는다 · R2 사진 로드는 전환이 끝난 뒤 hydrate. */
-      var sheet = s.sheet;
-      var w = sheet.getBoundingClientRect().width || 390;
-      var startPx = px;
-      var cap = Math.max(64, w * 0.92); // 화면 밖으로 완전히 나가지 않는 선까지만 그대로 이어서 출발(손을 뗀 위치에서 튐 0)
-      if (Math.abs(startPx) > cap) startPx = (startPx < 0 ? -cap : cap);
-      var minPx = -dir * 24; // 짧은 플릭도 방향이 보이도록 최소 이동량
-      if (Math.abs(startPx) < 24 || startPx * minPx < 0) startPx = minPx;
-      if (swipeAnimTimer) { clearTimeout(swipeAnimTimer); swipeAnimTimer = null; }
-      if (s.rafId) { cancelAnimationFrame(s.rafId); s.rafId = 0; }
-      var moved = detailStep(dir, { list: s.order, index: s.orderIdx, deferR2: true });
-      if (!moved) { swipeSnapBackCleanup(s); return; }
-      sheet.classList.remove("swipe-dragging"); // detail-swiping 은 will-change·backdrop-filter 끄기 위해 전환 끝까지 유지
-      sheet.style.animation = "none";
-      sheet.style.transition = "none";
-      sheet.style.transform = "translate3d(" + startPx.toFixed(2) + "px, 0, 0)";
-      sheet.style.opacity = "0.72";
-      void sheet.offsetWidth; // 시작 오프셋 확정
-      var dur = Math.round(Math.max(140, Math.min(190, 120 + Math.abs(startPx) * 0.35)));
-      var token = ++detailAnimSeq;
-      detailSlideAnim = { token: token, sheet: sheet };
-      var finished = false;
-      var onEnd = function (ev) {
-        if (ev && (ev.target !== sheet || ev.propertyName !== "transform")) return;
-        if (finished) return; finished = true;
-        try { sheet.removeEventListener("transitionend", onEnd); } catch (e) {}
-        if (swipeAnimTimer) { clearTimeout(swipeAnimTimer); swipeAnimTimer = null; }
-        if (!detailSlideAnim || detailSlideAnim.token !== token) return; // 새 제스처가 이어받음
-        detailSlideAnim = null;
-        if (swipeClose && swipeClose.sheet === sheet) return;
-        swipeSnapBackCleanup(s);
-        hydrateR2Photos(sheet); // R2 사진은 슬라이드가 끝난 뒤 가볍게 붙인다
-      };
-      sheet.style.transition = "transform " + dur + "ms cubic-bezier(0.22, 1, 0.36, 1), opacity " + Math.round(dur * 0.8) + "ms ease-out";
-      requestAnimationFrame(function () {
-        if (!detailSlideAnim || detailSlideAnim.token !== token) return;
-        sheet.style.transform = "translate3d(0, 0, 0)";
-        sheet.style.opacity = "1";
-      });
-      swipeAnimTimer = setTimeout(onEnd, dur + 120);
-      try { sheet.addEventListener("transitionend", onEnd); } catch (e2) {}
+    if (!cancelled && dir !== 0 && can && far) {
+      detailCarSettle(dir); // 이웃 패널(-200% / 0%)로 매끄럽게 정착 → transitionend 에서 패널 한 칸 재사용·리셋
     } else {
-      swipeSettleSnapBack(s);
-      if (!cancelled && s.edge) toast(s.edge === "oldest" ? "가장 오래된 일기예요" : "가장 최근 일기예요", { icon: "info" });
+      detailCarSettle(0);   // 임계 미달 · 경계 → 제자리(-100%)로 스프링 없이 복귀
+      if (!cancelled && s.edge) toast(s.edge === "oldest" ? "가장 오래된 일기예요 · 이전 일기가 없어요" : "가장 최근 일기예요 · 다음 일기가 없어요", { icon: "info", duration: 2200 });
     }
   }
   function swipeFinish(source, id, cancelled) {
@@ -2390,7 +2404,16 @@
     if (id !== undefined && s.id !== undefined && id !== s.id) return;
     swipeClose = null;
     if (!s.dragging) {
-      /* v1.2.8 — 진행 중이던 전환을 붙잡아 멈춘 뒤 움직임 없이 손만 뗀 경우: 멈춘 자리에서 부드럽게 제자리로 */
+      /* v1.2.9 — 전환 중이던 3패널 트랙을 붙잡아 멈춘 뒤 움직임 없이 손만 뗀 경우: 원래 가려던 방향으로 이어서 정착 (터치를 버리지 않음) */
+      if (s.isDetail && s.carMoved) {
+        var Wc = s.carW || detailViewportW();
+        var resume = (typeof s.carResume === "number") ? s.carResume : -Wc;
+        var rdir = resume < -Wc - 0.5 ? 1 : (resume > -Wc + 0.5 ? -1 : 0);
+        swipeSuppressNextClick();
+        detailCarSettle(rdir);
+        return;
+      }
+      /* v1.2.8 — 진행 중이던 아래로 닫기 전환을 붙잡아 멈춘 뒤 움직임 없이 손만 뗀 경우: 멈춘 자리에서 부드럽게 제자리로 */
       if (s.frozen && (Math.abs(s.baseX) > 0.5 || Math.abs(s.baseY) > 0.5)) {
         s.dragging = true; s.axis = "y"; s.dy = s.baseY; s.px = s.baseX; s.dx = 0; s.edge = null;
         swipeSuppressNextClick();
@@ -2494,7 +2517,7 @@
     /* 앱 전환·포커스 상실 시 진행 중 제스처 해제(상태 고착 방지) */
     window.addEventListener("blur", function () {
       if (swipeClose) { var s = swipeClose; swipeClose = null; try { swipeResetStyles(s); } catch (e) {} }
-      if (detailSlideAnim) detailSlideAnim = null;
+      try { if (detailCar.anim) detailCarFinishNow(); } catch (eD) {}
       if (edgeBack.active) { edgeBack.active = false; edgeBack.dragging = false; edgeBack.source = null; edgeBack.id = null; edgeIndReset(); }
     });
   }
@@ -3802,10 +3825,10 @@
       '<div class="card bcard" id="importCard">' +
       '<div class="bcard-head"><div class="bcard-ic warn"><svg class="ic"><use href="#i-upload"/></svg></div>' +
       '<div class="bcard-titles"><h3>Day One 이사 마법사</h3>' +
-      "<p>Day One JSON 파일을 골라 확인한 뒤 가져와요</p></div></div>" +
+      "<p>Day One JSON·ZIP(사진 포함)을 골라 가져와요</p></div></div>" +
       '<div class="bcard-body">' +
       '<button class="import-drop" type="button" id="importDropBtn"><span class="id-ic">' + icon("upload") + '</span>' +
-      '<span class="id-text"><b>Day One JSON 파일 고르기</b><span>JSON 파일 선택</span></span>' +
+      '<span class="id-text"><b>Day One JSON · ZIP 고르기</b><span>JSON · ZIP(사진 포함)</span></span>' +
       '<span class="id-arrow">' + icon("chev-right") + "</span></button>" +
       '<div class="import-alt"><button class="btn btn-ghost btn-sm" type="button" id="importResetBtn"' + (state.importWizard.stage === "idle" ? " hidden" : "") + '>' + icon("x") + "지우기</button></div>" +
       '<div id="importArea"></div>' +
@@ -4236,6 +4259,63 @@
           (pr.failed ? '<div class="io-prog-sub">재시도 후에도 실패 ' + pr.failed + '편 · 로컬에는 저장됨(다음 동기화에 다시 시도)</div>' : "") +
           '</div>';
       }
+    } else if (w.stage === "zip-preview" && w.zipPlan) {
+      /* v1.2.9 — Day One ZIP 미리보기: 새 일기/기존 일기(건너뜀)/연결할 사진/이미 연결된 사진/ZIP에 없는 사진 */
+      var zp = w.zipPlan;
+      var zipPreviewList = zp.items.slice(0, 4).map(function (x) {
+        var linkN = x.photos.filter(function (p) { return p.status === "link"; }).length;
+        var tagTxt = x.isNew ? ("새 일기" + (x.photoRefs ? " · 사진 " + linkN + "장" : "")) : (linkN ? "사진 " + linkN + "장 연결" : "건너뜀");
+        return '<div class="io-pv-item"><span class="pv-date">' + esc(String(x.item.date || "").slice(5).replace("-", ".")) + '</span><span class="pv-title">' + esc(x.item.title || "(제목 없음)") + '</span><span class="pv-tag' + (x.isNew ? " is-new" : "") + '">' + esc(tagTxt) + "</span></div>";
+      }).join("");
+      var zipMore = zp.items.length > 4 ? '<div class="io-pv-item" style="justify-content:center;color:var(--text-3)">외 ' + (zp.items.length - 4) + "편 더 있어요</div>" : "";
+      html =
+        '<div class="io-file">' + icon("folder") + '<div style="min-width:0;flex:1"><b>' + esc(w.fileName) + '</b><span>' + esc(w.fileSizeLabel) + ' · Day One ZIP · JSON ' + zp.jsonFiles.length + '개</span></div></div>' +
+        '<div class="io-grid" id="zipPlanGrid">' +
+        '<div class="io-cell" data-zp="new"><div class="icv">' + zp.newCount + '<small>편</small></div><div class="icl">새 일기</div></div>' +
+        '<div class="io-cell" data-zp="existing"><div class="icv">' + zp.existingCount + '<small>편</small></div><div class="icl">기존 일기(건너뜀)</div></div>' +
+        '<div class="io-cell" data-zp="link"><div class="icv">' + zp.linkCount + '<small>장</small></div><div class="icl">연결할 사진</div></div>' +
+        '<div class="io-cell" data-zp="already"><div class="icv">' + zp.alreadyCount + '<small>장</small></div><div class="icl">이미 연결된 사진</div></div>' +
+        '<div class="io-cell span2" data-zp="missing"><div class="icv">' + zp.missingCount + '<small>장</small></div><div class="icl">ZIP에 없는 사진</div></div>' +
+        "</div>" +
+        '<div class="io-run-sub" id="zipPlanSum">새 일기 ' + zp.newCount + '편 · 기존 일기(건너뜀) ' + zp.existingCount + '편 · 연결할 사진 ' + zp.linkCount + '장 · 이미 연결된 사진 ' + zp.alreadyCount + '장 · ZIP에 없는 사진 ' + zp.missingCount + '장</div>' +
+        (zipPreviewList ? '<div class="io-preview-list">' + zipPreviewList + zipMore + "</div>" : "") +
+        (zp.heicLikely ? '<div class="io-prog-sub" style="color:var(--text-2)">HEIC 사진 ' + zp.heicLikely + '장은 브라우저에 따라 건너뛸 수 있어요</div>' : "") +
+        '<div class="io-merge-row"><button class="btn btn-primary btn-sm" type="button" id="importZipStartBtn"' + ((zp.newCount || zp.linkCount) ? "" : " disabled") + ">" + icon("upload") + "가져오기 시작</button>" +
+        '<button class="btn btn-outline btn-sm" type="button" id="importCancelBtn">취소</button></div>';
+    } else if (w.stage === "zip-running" && w.progress) {
+      /* v1.2.9 — ZIP 사진 진행률: "사진 12 / 145장 처리 중…" + 진행 바 + [중단] */
+      var zp2 = w.progress;
+      var pct2 = zp2.total > 0 ? Math.max(0, Math.min(100, Math.round((zp2.done / zp2.total) * 100))) : 100;
+      html = '<div class="io-progress" id="importProgress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct2 + '">' +
+        '<div class="io-prog-top"><span id="importProgLabel">' + esc(zp2.label) + '</span><b id="importProgPct">' + pct2 + '%</b></div>' +
+        '<div class="io-prog-bar"><i style="width:' + pct2 + '%"></i></div>' +
+        (zp2.sub ? '<div class="io-run-sub">' + esc(zp2.sub) + '</div>' : "") +
+        "</div>" +
+        '<div class="io-merge-row"><button class="btn btn-outline btn-sm" type="button" id="importAbortBtn"' + ((w.run && w.run.aborted) ? " disabled" : "") + ">" + icon("x") + "중단</button></div>";
+    } else if (w.stage === "zip-done" && w.result) {
+      var zr = w.result;
+      var headTxt = zr.aborted ? "가져오기를 중단했어요" : "Day One ZIP 가져오기 완료";
+      var fbChip2 = zr.cloudSkipped ? "Firebase 쓰기 0건" : ("Firebase 업로드 " + zr.cloudUploaded + "편" + (zr.cloudFailed ? " · 실패 " + zr.cloudFailed : "") + (zr.cloudRetries ? " · 재시도 " + zr.cloudRetries + "회" : ""));
+      html = '<div class="io-result' + (zr.aborted ? " is-warn" : "") + '"><div class="res-head">' + icon(zr.aborted ? "info" : "check") + headTxt + "</div>" +
+        '<p id="zipDoneSummary"><b>새 일기 ' + zr.newEntries + '편 · 사진 ' + zr.linked + '장 R2 연결 완료</b></p>' +
+        '<div class="res-stats">' +
+        '<span class="chip chip-ok">새 일기 ' + zr.newEntries + '편</span>' +
+        '<span class="chip chip-ok">사진 ' + zr.linked + '장 R2 연결 완료</span>' +
+        '<span class="chip">기존 일기 ' + zr.existingSkipped + '편 건너뜀</span>' +
+        '<span class="chip">이미 연결된 사진 ' + zr.already + '장</span>' +
+        '<span class="chip">ZIP에 없는 사진 ' + zr.missing + '장</span>' +
+        (zr.unsupported ? '<span class="chip chip-warn" id="zipUnsupportedChip">건너뜀(지원 안 되는 형식) ' + zr.unsupported + '장</span>' : "") +
+        (zr.failed ? '<span class="chip chip-danger" id="zipFailedChip">실패 ' + zr.failed + '장</span>' : "") +
+        '<span class="chip">' + esc(fbChip2) + "</span>" +
+        "</div>" +
+        (zr.aborted ? "<p>남은 사진 " + zr.remaining + "장 · 같은 .zip 파일을 다시 고르면 이미 연결된 사진은 건너뛰고 이어서 연결해요.</p>" : "") +
+        (zr.failed ? "<p>실패 " + zr.failed + "장은 같은 .zip 파일을 다시 골라 재시도해 주세요.</p>" : "") +
+        (zr.unsupported ? "<p>건너뜀(지원 안 되는 형식) " + zr.unsupported + "장 — HEIC 등 이 브라우저가 읽지 못하는 형식이에요.</p>" : "") +
+        "<p>사진은 1600px WebP로 R2에 보관하고 목록·상세에서 바로 보여요. 기존 일기의 글·날짜는 하나도 바꾸지 않았어요.</p></div>";
+    } else if (w.stage === "zip-need-r2") {
+      html = '<div class="io-result is-warn"><div class="res-head">' + icon("cloud") + "Cloudflare R2 연결이 필요해요</div>" +
+        "<p>사진은 R2에 보관해요 · <b>먼저 설정 › 저장소에서 Cloudflare R2를 연결해 주세요</b></p>" +
+        "<p>글만 옮기려면 .json 파일을 고르면 돼요.</p></div>";
     } else if (w.stage === "preview" && w.preview) {
       var pv = w.preview;
       var previewList = pv.items.slice(0, 4).map(function (it) {
@@ -4266,7 +4346,7 @@
       html = '<div class="io-result" style="background:var(--danger-soft)"><div class="res-head" style="color:var(--danger)">' + icon("info") + esc(w.errorTitle || "가져오지 못했어요") + "</div><p>" + esc(w.errorMsg || "") + "</p></div>";
     }
     area.innerHTML = html;
-    var resetBtn = $("#importResetBtn"); if (resetBtn) resetBtn.hidden = (w.stage === "idle");
+    var resetBtn = $("#importResetBtn"); if (resetBtn) resetBtn.hidden = (w.stage === "idle" || w.stage === "zip-running");
     if (rebind) return;
   }
   function normalizeCondition(cond) {
@@ -4501,6 +4581,518 @@
   }
 
   /* ============================================================
+     v1.2.9 — Day One .zip(JSON + photos/ 폴더) 사진 자동 가져오기
+     - 외부 CDN 없이 브라우저 내장 기능만 사용: File.slice() + DecompressionStream('deflate-raw')
+     - ZIP 전체를 메모리에 올리지 않는다: 끝부분 EOCD(중앙 디렉터리)만 먼저 읽어 엔트리를 인덱싱하고,
+       필요한 사진 1장씩 slice() → 압축 해제 → 400px/1600px WebP → R2 업로드 → 메모리 해제.
+     - ZIP64(EOCD64 레코드·확장 필드)도 읽는다(4GB 초과 ZIP 대비).
+     - 사진은 1600px WebP → R2(daylog-photos) 업로드, Firestore에는 r2Key + dayoneMd5 + thumb(400px, 문서 크기 안전 시) + 메타만.
+     - 기존 일기(uuid 일치)는 새로 만들지 않고 내용 100% 보존한 채 없는 사진만 연결(dayoneMd5 로 중복 건너뜀 → 재실행 멱등).
+     ============================================================ */
+  var ZIP_SIG_EOCD = 0x06054b50, ZIP_SIG_Z64LOC = 0x07064b50, ZIP_SIG_Z64EOCD = 0x06064b50, ZIP_SIG_CDH = 0x02014b50, ZIP_SIG_LFH = 0x04034b50;
+  var ZIP_MAX_CD_BYTES = 64 * 1024 * 1024;
+  var ZIP_MAX_JSON_BYTES = 200 * 1024 * 1024;
+  var ZIP_MAX_PHOTO_BYTES = 80 * 1024 * 1024;
+  var ZIP_IMG_MIME = { jpeg: "image/jpeg", jpg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", heic: "image/heic", heif: "image/heif", bmp: "image/bmp", avif: "image/avif", tif: "image/tiff", tiff: "image/tiff" };
+  var ZIP_EXT_ALIAS = { jpg: "jpeg", jpeg: "jpeg", heif: "heic", heic: "heic" };
+  function zipNormExt(x) { x = String(x || "").toLowerCase().replace(/^\./, "").trim(); return ZIP_EXT_ALIAS[x] || x; }
+  function zipU64(dv, off) {
+    var lo = dv.getUint32(off, true), hi = dv.getUint32(off + 4, true);
+    return hi * 4294967296 + lo;
+  }
+  function zipSliceBuf(file, start, end) {
+    if (start < 0) start = 0;
+    if (end > file.size) end = file.size;
+    var blob = file.slice(start, end);
+    if (blob.arrayBuffer) return blob.arrayBuffer();
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); };
+      fr.onerror = function () { rej(new Error("ZIP 파일 조각을 읽지 못했어요")); };
+      fr.readAsArrayBuffer(blob);
+    });
+  }
+  function zipDecodeName(bytes) {
+    try { return new TextDecoder("utf-8").decode(bytes); }
+    catch (e) { var s = ""; for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return s; }
+  }
+  function zipDeflateRawSupported() {
+    if (typeof DecompressionStream === "undefined") return false;
+    try { var ds = new DecompressionStream("deflate-raw"); return !!ds; } catch (e) { return false; }
+  }
+  function zipInflateRaw(buf) {
+    if (!zipDeflateRawSupported()) return Promise.reject(new Error("zip-no-deflate"));
+    try {
+      var ds = new DecompressionStream("deflate-raw");
+      var stream = new Blob([buf]).stream().pipeThrough(ds);
+      return new Response(stream).arrayBuffer().catch(function () { throw new Error("zip-inflate-failed"); });
+    } catch (e) { return Promise.reject(new Error("zip-inflate-failed")); }
+  }
+  /* ZIP 끝부분 EOCD → (ZIP64면 EOCD64) → 중앙 디렉터리만 읽어 엔트리 목록을 만든다. */
+  function zipOpen(file) {
+    if (!file || typeof file.slice !== "function") return Promise.reject(new Error("ZIP 파일을 열 수 없어요"));
+    if (file.size < 22) return Promise.reject(new Error("ZIP 파일이 너무 작아요"));
+    var tailLen = Math.min(file.size, 65557 + 20 + 56);
+    var tailStart = file.size - tailLen;
+    return zipSliceBuf(file, tailStart, file.size).then(function (buf) {
+      var u8 = new Uint8Array(buf), dv = new DataView(buf);
+      var eocd = -1;
+      for (var i = u8.length - 22; i >= 0; i--) {
+        if (dv.getUint32(i, true) === ZIP_SIG_EOCD && i + 22 + dv.getUint16(i + 20, true) <= u8.length) { eocd = i; break; }
+      }
+      if (eocd < 0) throw new Error("ZIP 끝부분(EOCD)을 찾지 못했어요 · 올바른 ZIP 파일인지 확인해 주세요");
+      var entriesTotal = dv.getUint16(eocd + 10, true);
+      var cdSize = dv.getUint32(eocd + 12, true);
+      var cdOffset = dv.getUint32(eocd + 16, true);
+      var zip64 = false;
+      var eocdAbs = tailStart + eocd;
+      var p = Promise.resolve();
+      if (entriesTotal === 0xFFFF || cdSize === 0xFFFFFFFF || cdOffset === 0xFFFFFFFF) {
+        if (eocdAbs < 20) throw new Error("ZIP64 위치 정보를 찾지 못했어요");
+        p = zipSliceBuf(file, eocdAbs - 20, eocdAbs).then(function (lb) {
+          var ldv = new DataView(lb);
+          if (ldv.getUint32(0, true) !== ZIP_SIG_Z64LOC) throw new Error("ZIP64 위치 정보를 찾지 못했어요");
+          var z64Off = zipU64(ldv, 8);
+          return zipSliceBuf(file, z64Off, z64Off + 56);
+        }).then(function (zb) {
+          var zdv = new DataView(zb);
+          if (zdv.byteLength < 56 || zdv.getUint32(0, true) !== ZIP_SIG_Z64EOCD) throw new Error("ZIP64 끝 레코드가 올바르지 않아요");
+          entriesTotal = zipU64(zdv, 32); cdSize = zipU64(zdv, 40); cdOffset = zipU64(zdv, 48);
+          zip64 = true;
+        });
+      }
+      return p.then(function () {
+        if (cdSize > ZIP_MAX_CD_BYTES) throw new Error("ZIP 항목 목록이 너무 커요 · 사진을 여러 개의 ZIP으로 나눠 가져와 주세요");
+        if (cdOffset + cdSize > file.size) throw new Error("ZIP 파일이 잘려 있거나 손상됐어요");
+        return zipSliceBuf(file, cdOffset, cdOffset + cdSize);
+      }).then(function (cb) {
+        var c8 = new Uint8Array(cb), cdv = new DataView(cb);
+        var entries = [], pos = 0;
+        while (pos + 46 <= c8.length) {
+          if (cdv.getUint32(pos, true) !== ZIP_SIG_CDH) break;
+          var flags = cdv.getUint16(pos + 8, true);
+          var method = cdv.getUint16(pos + 10, true);
+          var compSize = cdv.getUint32(pos + 20, true);
+          var uncompSize = cdv.getUint32(pos + 24, true);
+          var nameLen = cdv.getUint16(pos + 28, true);
+          var extraLen = cdv.getUint16(pos + 30, true);
+          var commentLen = cdv.getUint16(pos + 32, true);
+          var diskStart = cdv.getUint16(pos + 34, true);
+          var localOffset = cdv.getUint32(pos + 42, true);
+          var name = zipDecodeName(c8.subarray(pos + 46, pos + 46 + nameLen));
+          if (uncompSize === 0xFFFFFFFF || compSize === 0xFFFFFFFF || localOffset === 0xFFFFFFFF || diskStart === 0xFFFF) {
+            var ex = pos + 46 + nameLen, exEnd = ex + extraLen;
+            while (ex + 4 <= exEnd) {
+              var hid = cdv.getUint16(ex, true), hsz = cdv.getUint16(ex + 2, true);
+              if (hid === 0x0001) {
+                var q = ex + 4;
+                if (q + 8 > ex + 4 + hsz && uncompSize === 0xFFFFFFFF) break;
+                if (uncompSize === 0xFFFFFFFF) { uncompSize = zipU64(cdv, q); q += 8; }
+                if (compSize === 0xFFFFFFFF) { compSize = zipU64(cdv, q); q += 8; }
+                if (localOffset === 0xFFFFFFFF) { localOffset = zipU64(cdv, q); q += 8; }
+                if (diskStart === 0xFFFF) { diskStart = cdv.getUint16(q, true); q += 4; }
+                break;
+              }
+              ex += 4 + hsz;
+            }
+          }
+          var nm = String(name || "").replace(/\\/g, "/");
+          var skip = !nm || /\/$/.test(nm) || /(^|\/)__MACOSX\//.test(nm) || /(^|\/)\.DS_Store$/i.test(nm);
+          if (!skip) entries.push({ name: nm, method: method, compSize: compSize, uncompSize: uncompSize, localOffset: localOffset, flags: flags, encrypted: !!(flags & 1) });
+          pos += 46 + nameLen + extraLen + commentLen;
+        }
+        return { file: file, size: file.size, entries: entries, zip64: zip64, name: file.name || "" };
+      });
+    });
+  }
+  /* ZIP 엔트리 1개를 slice() 로 읽어 압축 해제(STORE=0 그대로 · DEFLATE=8 DecompressionStream('deflate-raw')). */
+  function zipReadEntry(file, e) {
+    if (!e) return Promise.reject(new Error("ZIP 항목이 없어요"));
+    if (e.encrypted) return Promise.reject(new Error("암호가 걸린 ZIP 항목은 읽을 수 없어요"));
+    return zipSliceBuf(file, e.localOffset, e.localOffset + 30).then(function (hdr) {
+      var dv = new DataView(hdr);
+      if (hdr.byteLength < 30 || dv.getUint32(0, true) !== ZIP_SIG_LFH) throw new Error("ZIP 항목 헤더가 올바르지 않아요");
+      var nameLen = dv.getUint16(26, true), extraLen = dv.getUint16(28, true);
+      var dataStart = e.localOffset + 30 + nameLen + extraLen;
+      return zipSliceBuf(file, dataStart, dataStart + e.compSize);
+    }).then(function (data) {
+      if (e.method === 0) return data;
+      if (e.method === 8) return zipInflateRaw(data);
+      throw new Error("지원하지 않는 ZIP 압축 방식이에요 (" + e.method + ")");
+    });
+  }
+  function zipReadText(file, e) {
+    return zipReadEntry(file, e).then(function (buf) { return zipDecodeName(new Uint8Array(buf)).replace(/^\uFEFF/, ""); });
+  }
+  /* photos/ 폴더(경로 접두 …/photos/ 허용) 안의 사진을 md5(파일명) 사전으로 인덱싱 */
+  function zipPhotoIndex(zip) {
+    var byMd5 = {}, byName = {}, count = 0;
+    (zip.entries || []).forEach(function (e) {
+      var n = String(e.name || "");
+      if (!/(^|\/)photos\//i.test(n)) return;
+      var base = n.split("/").pop() || "";
+      if (!base || base.charAt(0) === ".") return;
+      var dot = base.lastIndexOf(".");
+      var stem = (dot > 0 ? base.slice(0, dot) : base).toLowerCase();
+      var ext = dot > 0 ? zipNormExt(base.slice(dot + 1)) : "";
+      var item = { entry: e, name: n, base: base.toLowerCase(), ext: ext, stem: stem };
+      (byMd5[stem] = byMd5[stem] || []).push(item);
+      byName[item.base] = item;
+      count++;
+    });
+    return { byMd5: byMd5, byName: byName, count: count };
+  }
+  function dayonePhotoInfo(p) {
+    if (typeof p === "string") return { md5: "", ext: "", type: "", identifier: "", filename: "", width: 0, height: 0 };
+    p = p || {};
+    var ext = String(p.fileExtension || p.type || p.fileType || "").toLowerCase();
+    var id = String(p.identifier || "");
+    var fn = String(p.filename || "");
+    if (!ext && fn.indexOf(".") >= 0) ext = fn.slice(fn.lastIndexOf(".") + 1);
+    if (!ext && id.indexOf(".") >= 0) ext = id.slice(id.lastIndexOf(".") + 1);
+    return { md5: String(p.md5 || "").toLowerCase().trim(), ext: ext.replace(/^\./, ""), type: String(p.type || "").toLowerCase(), identifier: id, filename: fn, width: Number(p.width) || 0, height: Number(p.height) || 0 };
+  }
+  function zipFindPhoto(idx, a) {
+    var md5 = String(a.md5 || "").toLowerCase().trim();
+    if (md5 && idx.byMd5[md5] && idx.byMd5[md5].length) {
+      var list = idx.byMd5[md5], ext = zipNormExt(a.ext), pick = null, j;
+      for (j = 0; j < list.length; j++) { if (ext && list[j].ext === ext) { pick = list[j]; break; } }
+      if (!pick) { for (j = 0; j < list.length; j++) { if (!list[j].ext) { pick = list[j]; break; } } }
+      if (!pick) pick = list[0];
+      return pick;
+    }
+    var names = [a.identifier, a.filename].filter(Boolean);
+    for (var k = 0; k < names.length; k++) {
+      var bn = String(names[k]).split(/[\\/]/).pop().toLowerCase();
+      if (idx.byName[bn]) return idx.byName[bn];
+      var stem = bn.replace(/\.[^.]+$/, "");
+      if (stem && idx.byMd5[stem] && idx.byMd5[stem].length) return idx.byMd5[stem][0];
+    }
+    return null;
+  }
+  function zipImageMime(ext, name) {
+    var e = zipNormExt(ext);
+    if (!e && name && name.indexOf(".") >= 0) e = zipNormExt(String(name).slice(String(name).lastIndexOf(".") + 1));
+    return ZIP_IMG_MIME[e] || "application/octet-stream";
+  }
+  function dayOneZipLinked(entry, md5) {
+    if (!entry || !md5) return false;
+    return (entry.photos || []).some(function (p) { return p && typeof p === "object" && String(p.dayoneMd5 || "").toLowerCase() === md5; });
+  }
+  /* ZIP 안 JSON 항목들을 모두 읽어 Day One entries 배열을 모은다(여러 JSON 파일이면 합침 · uuid 중복은 preview 단계에서 건너뜀). */
+  function readDayOneZipJson(zip) {
+    var jsonEntries = (zip.entries || []).filter(function (e) { return /\.json$/i.test(e.name); }).slice(0, 12);
+    if (!jsonEntries.length) return Promise.reject(new Error("ZIP 안에서 Day One JSON 파일(*.json)을 찾지 못했어요 · Day One 앱의 ZIP(JSON + photos) 백업인지 확인해 주세요"));
+    var out = [], files = [];
+    var chain = Promise.resolve();
+    jsonEntries.forEach(function (je) {
+      chain = chain.then(function () {
+        if (je.uncompSize > ZIP_MAX_JSON_BYTES) throw new Error("ZIP 안 JSON 파일이 너무 커요 (" + je.name + ")");
+        return zipReadText(zip.file, je).then(function (txt) {
+          var raw = null; try { raw = JSON.parse(txt); } catch (e) { return; }
+          var list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.entries) ? raw.entries : null);
+          if (!list) return;
+          files.push(je.name);
+          for (var i = 0; i < list.length; i++) out.push(list[i]);
+        });
+      });
+    });
+    return chain.then(function () {
+      if (!out.length) throw new Error("ZIP 안 JSON에서 Day One entries 배열을 찾지 못했어요");
+      return { entries: out, files: files };
+    });
+  }
+  /* 기존 일기(uuid/id=do-uuid) 와 ZIP 사진을 대조해 계획(preview)을 만든다. */
+  function analyzeDayOneZip(zip, rawEntries, meta) {
+    var base = parseDayOnePayload({ entries: rawEntries });
+    var rawByUuid = {};
+    rawEntries.forEach(function (e) {
+      if (!e || typeof e !== "object") return;
+      var u = String(e.uuid || e.identifier || e.id || "");
+      if (u && !rawByUuid[u]) rawByUuid[u] = e;
+    });
+    var idxPhoto = zipPhotoIndex(zip);
+    var existByUuid = {};
+    state.entries.forEach(function (e) {
+      if (e.uuid) existByUuid[String(e.uuid)] = e;
+      if (e.source === "dayone" && String(e.id || "").indexOf("do-") === 0) existByUuid[String(e.id).slice(3)] = e;
+    });
+    var trashUuids = {};
+    state.trash.forEach(function (t) {
+      var e = t.entry || {};
+      if (e.uuid) trashUuids[String(e.uuid)] = true;
+      if (e.source === "dayone" && String(e.id || "").indexOf("do-") === 0) trashUuids[String(e.id).slice(3)] = true;
+    });
+    var seenUuid = {};
+    var plan = { items: [], newCount: 0, existingCount: 0, linkCount: 0, alreadyCount: 0, missingCount: 0, heicLikely: 0, totalRefs: 0, zipPhotoCount: idxPhoto.count, jsonFiles: (meta && meta.jsonFiles) || [], fileName: (meta && meta.fileName) || "", fileSizeLabel: (meta && meta.fileSizeLabel) || "" };
+    (base.items || []).forEach(function (it) {
+      var uuid = it.uuid;
+      var existing = existByUuid[uuid] || null;
+      var inTrash = !existing && !!trashUuids[uuid];
+      var repeat = !!seenUuid[uuid];
+      seenUuid[uuid] = true;
+      var skippedExisting = !!existing || inTrash || repeat;
+      var raw = rawByUuid[uuid] || {};
+      var photosRaw = Array.isArray(raw.photos) ? raw.photos : (Array.isArray(raw.attachments) ? raw.attachments : []);
+      var phs = photosRaw.map(function (p, pos) {
+        var info = dayonePhotoInfo(p);
+        if (inTrash || repeat) return { pos: pos, info: info, zipEntry: null, zipName: "", status: "skipped" };
+        var z = zipFindPhoto(idxPhoto, info);
+        var linked = existing ? dayOneZipLinked(existing, info.md5) : false;
+        return { pos: pos, info: info, zipEntry: z ? z.entry : null, zipName: z ? z.name : "", status: linked ? "linked" : (z ? "link" : "missing") };
+      });
+      var cnt = { link: 0, linked: 0, missing: 0 };
+      phs.forEach(function (x) { if (x.status === "link") { cnt.link++; var ex0 = zipNormExt(x.info.ext); if (ex0 === "heic") plan.heicLikely++; } else if (x.status === "linked") cnt.linked++; else if (x.status === "missing") cnt.missing++; });
+      var isNew = !skippedExisting;
+      if (isNew) plan.newCount++; else plan.existingCount++;
+      plan.linkCount += cnt.link; plan.alreadyCount += cnt.linked; plan.missingCount += cnt.missing;
+      plan.totalRefs += phs.length;
+      plan.items.push({ uuid: uuid, isNew: isNew, existing: existing, inTrash: inTrash, repeat: repeat, item: it, photos: phs, photoRefs: phs.length });
+    });
+    return plan;
+  }
+  function zippedUnsupportedErr() { var e = new Error("zip-unsupported-image"); e.code = "unsupported-image"; return e; }
+  function blobToDataUrl(blob) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () { res(String(fr.result || "")); };
+      fr.onerror = function () { rej(new Error("zip-webp-failed")); };
+      fr.readAsDataURL(blob);
+    });
+  }
+  /* 사진 1장 → 400px(src) + 1600px(fullSrc) WebP (addPhotoFile 과 같은 v1.1.6 규칙 · 품질 0.82) */
+  function zippedPhotoToWebp(buf, mime) {
+    return new Promise(function (resolve, reject) {
+      var url;
+      try { url = URL.createObjectURL(new Blob([buf], { type: mime || "application/octet-stream" })); }
+      catch (e) { reject(zippedUnsupportedErr()); return; }
+      var img = new Image();
+      img.onload = function () {
+        var w0 = img.naturalWidth || 0, h0 = img.naturalHeight || 0;
+        try { URL.revokeObjectURL(url); } catch (e0) {}
+        if (!w0 || !h0) { reject(zippedUnsupportedErr()); return; }
+        try {
+          var canvasFor = function (maxW) {
+            var scale = Math.min(1, maxW / w0);
+            var c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(w0 * scale)); c.height = Math.max(1, Math.round(h0 * scale));
+            var ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, c.width, c.height);
+            return c;
+          };
+          var c400 = canvasFor(400), c1600 = canvasFor(1600);
+          var got = {}, n = 0;
+          var step = function () {
+            n++;
+            if (n < 2) return;
+            if (!got.b400 || !got.b1600) { reject(new Error("zip-webp-failed")); return; }
+            Promise.all([blobToDataUrl(got.b400), blobToDataUrl(got.b1600)]).then(function (ds) {
+              resolve({ b400: got.b400, b1600: got.b1600, d400: ds[0], d1600: ds[1], w: w0, h: h0 });
+            }, function () { reject(new Error("zip-webp-failed")); });
+          };
+          c400.toBlob(function (b) { got.b400 = b; step(); }, "image/webp", 0.82);
+          c1600.toBlob(function (b) { got.b1600 = b; step(); }, "image/webp", 0.82);
+        } catch (e1) { reject(zippedUnsupportedErr()); }
+      };
+      img.onerror = function () { try { URL.revokeObjectURL(url); } catch (e2) {} reject(zippedUnsupportedErr()); };
+      img.src = url;
+    });
+  }
+  function appendLinkedPhoto(entry, phObj, pos) {
+    if (!Array.isArray(entry.photos)) entry.photos = [];
+    var arr = entry.photos, i;
+    if (phObj.dayoneMd5) {
+      for (i = 0; i < arr.length; i++) { if (arr[i] && typeof arr[i] === "object" && String(arr[i].dayoneMd5 || "").toLowerCase() === phObj.dayoneMd5) return false; }
+    }
+    var at = arr.length;
+    for (i = 0; i < arr.length; i++) {
+      var p = arr[i];
+      if (p && typeof p === "object" && typeof p.dayonePos === "number" && p.dayonePos > pos) { at = i; break; }
+    }
+    arr.splice(at, 0, phObj);
+    return true;
+  }
+  function touchZipEntryChanged(entry) {
+    var run = state.importWizard.run;
+    if (!run) return;
+    if (!run.bumped) run.bumped = {};
+    if (!run.bumped[entry.id]) { run.bumped[entry.id] = true; entry.rev = (Number(entry.rev) || 1) + 1; entry.updatedAt = new Date().toISOString(); }
+    if (!run.changedIds) run.changedIds = {};
+    if (!run.changed) run.changed = [];
+    if (!run.changedIds[entry.id]) { run.changedIds[entry.id] = true; run.changed.push(entry); }
+  }
+  function processZipPhotoJob(job, idToken, uid, r2, file) {
+    var it = job.it, ph = job.ph, info = ph.info, entry = it.entry;
+    var buf = null;
+    return zipReadEntry(file, ph.zipEntry).then(function (b) {
+      buf = b;
+      return zippedPhotoToWebp(buf, zipImageMime(info.ext, ph.zipName));
+    }).then(function (out) {
+      var photoId = entry.id + "_" + ph.pos;
+      var key = r2.keyForPhoto(uid, photoId, "1600");
+      var kb400 = Math.max(1, Math.round(out.b400.size / 1024)), kb1600 = Math.max(1, Math.round(out.b1600.size / 1024));
+      return r2.uploadBlob({ idToken: idToken, key: key, blob: out.b1600, contentType: "image/webp" }).then(function (up) {
+        var nowIso = new Date().toISOString();
+        var phObj = {
+          r2Key: (up && up.key) || key, dayoneMd5: info.md5, dayoneType: info.type || zipNormExt(info.ext), dayonePos: ph.pos,
+          src: out.d400, fullSrc: out.d1600, alt: "Day One 사진", badge: "Day One",
+          w400: out.b400.size, w1600: out.b1600.size, r2Bytes: out.b1600.size, r2UploadedAt: nowIso,
+          dayoneWidth: info.width || out.w, dayoneHeight: info.height || out.h, dayoneFilename: info.filename || ph.zipName,
+          metaTitle: "400px · " + kb400 + "KB / 1600px · " + kb1600 + "KB", metaSub: "Day One · " + out.w + "×" + out.h + " → WebP"
+        };
+        if (!appendLinkedPhoto(entry, phObj, ph.pos)) return "linked";
+        entry.photoRefs = Math.max(0, (Number(entry.photoRefs) || 0) - 1);
+        touchZipEntryChanged(entry);
+        buf = null;
+        return "linked";
+      });
+    }).catch(function (err) {
+      buf = null;
+      if (err && (err.code === "unsupported-image" || err.message === "zip-unsupported-image")) return "unsupported";
+      return "failed";
+    });
+  }
+  /* ZIP 가져오기 실행: 새 일기 생성(사진 0 · photoRefs=원본 참조 수) → 사진 1장씩 순차 처리(읽기→WebP→R2→연결) → 일괄 저장. */
+  function startZipImportRun() {
+    var w = state.importWizard;
+    if (w.stage !== "zip-preview" || !w.zipPlan || !w.zipFile) return;
+    if (!r2PhotoAvailable()) { toast("먼저 설정 › 저장소에서 Cloudflare R2를 연결해 주세요", { type: "warn", icon: "info" }); return; }
+    if (w.run && w.run.active) return;
+    var plan = w.zipPlan, file = w.zipFile, r2 = window.DayLogR2;
+    var run = { active: true, aborted: false, changed: [], changedIds: {}, bumped: {}, total: 0, processed: 0 };
+    w.run = run;
+    var queue = [];
+    var createdNew = 0;
+    var nowIso = new Date().toISOString();
+    plan.items.forEach(function (it) {
+      if (it.inTrash || it.repeat) return;
+      if (it.isNew) {
+        var existingNow = state.entries.find(function (x) { return x.id === "do-" + it.uuid; });
+        if (existingNow) { it.entry = existingNow; it.isNew = false; }
+        else {
+          var entry = {
+            id: "do-" + it.uuid, uuid: it.uuid, source: "dayone",
+            date: it.item.date, time: it.item.time, title: it.item.title, body: it.item.body,
+            location: it.item.location, weather: it.item.weather, tags: it.item.tags,
+            photos: [], photoRefs: it.photos.length,
+            createdAt: it.item.createdAt, updatedAt: it.item.modifiedAt || nowIso, rev: 1, baseRev: 0
+          };
+          state.entries.push(entry);
+          it.entry = entry;
+          createdNew++;
+          run.bumped[entry.id] = true; // 새 일기는 rev 증가 없음
+          run.changedIds[entry.id] = true; run.changed.push(entry);
+        }
+      } else { it.entry = it.existing || null; }
+      if (!it.entry) return;
+      it.photos.forEach(function (ph) { if (ph.status === "link" && ph.zipEntry) queue.push({ it: it, ph: ph }); });
+    });
+    run.total = queue.length;
+    var res = { aborted: false, newEntries: createdNew, existingSkipped: plan.existingCount, linked: 0, already: plan.alreadyCount, missing: plan.missingCount, unsupported: 0, failed: 0, remaining: 0, cloudSkipped: false, cloudUploaded: 0, cloudFailed: 0, cloudRetries: 0, cloudBatches: 0 };
+    cloud.bulkBusy = true;
+    w.stage = "zip-running";
+    w.progress = { done: 0, total: queue.length, label: (queue.length ? ("사진 0 / " + queue.length + "장 처리 중…") : "새 일기 정리 중…"), sub: "" };
+    renderImportArea();
+    persistAll();
+    var processed = 0;
+    var idToken = "";
+    var stepPhoto = function () {
+      if (processed >= queue.length) return Promise.resolve();
+      if (run.aborted) return Promise.resolve();
+      var job = queue[processed];
+      return processZipPhotoJob(job, idToken, cloud.user.uid, r2, file).then(function (status) {
+        if (status === "linked") res.linked++;
+        else if (status === "unsupported") res.unsupported++;
+        else res.failed++;
+        processed++;
+        run.processed = processed;
+        var jobTitle = (job.it.item && job.it.item.title) || (job.it.entry && job.it.entry.title) || "";
+        w.progress = { done: processed, total: queue.length, label: "사진 " + processed + " / " + queue.length + "장 처리 중…", sub: jobTitle };
+        renderImportArea();
+        persistAll();
+        return new Promise(function (r) { setTimeout(r, 0); }).then(stepPhoto);
+      });
+    };
+    var finalizeZipRun = function () {
+      res.aborted = !!run.aborted;
+      res.remaining = res.aborted ? Math.max(0, queue.length - processed) : 0;
+      w.progress = { done: processed, total: queue.length, label: (queue.length ? ("사진 " + processed + " / " + queue.length + "장 저장 중…") : "저장 중…"), sub: "" };
+      renderImportArea();
+      return persistNow().then(function () {
+        var ready = !!(cloud.user && cloud.db && state.scope === cloudRealScope());
+        var changedList = (run.changed || []).slice();
+        if (!ready || !changedList.length) return { ok: true, skipped: true, uploaded: 0, failed: 0, retries: 0, batches: 0 };
+        return cloudBulkUpload(changedList, function (p) {
+          w.progress.label = "일기 " + p.done + " / " + p.total + "편 저장 중…";
+          w.progress.sub = "";
+          renderImportArea();
+        });
+      }).then(function (up) {
+        up = up || {};
+        res.cloudSkipped = !!up.skipped; res.cloudUploaded = up.uploaded || 0; res.cloudFailed = up.failed || 0;
+        res.cloudRetries = up.retries || 0; res.cloudBatches = up.batches || 0;
+        cloud.bulkBusy = false; run.active = false;
+        if (res.linked > 0) onR2StatsDataChanged();
+        w.stage = "zip-done"; w.result = res; w.run = null; w.progress = null;
+        persistAll(); renderAll(); renderImportArea();
+        var tmsg = "Day One ZIP · 새 일기 " + res.newEntries + "편 · 사진 " + res.linked + "장 R2 연결 완료";
+        if (res.aborted) tmsg = "가져오기를 중단했어요 · 사진 " + res.linked + "장 R2 연결 완료 · 남은 " + res.remaining + "장은 같은 ZIP으로 이어서";
+        toast(tmsg, { type: res.aborted ? "warn" : "ok", icon: res.aborted ? "info" : "check", duration: res.aborted ? 6000 : undefined });
+        if (res.failed > 0) toast("R2 업로드 실패 " + res.failed + "장 · 같은 .zip을 다시 고르면 재시도해요", { type: "warn", icon: "info", duration: 5200 });
+        scheduleCloudPush(1400);
+      });
+    };
+    return r2IdToken().then(function (tok) {
+      idToken = tok || "";
+      if (!idToken) throw new Error("로그인이 필요해요 · 먼저 설정 › 저장소에서 Cloudflare R2를 연결해 주세요");
+      return stepPhoto();
+    }).then(finalizeZipRun).catch(function (err) {
+      cloud.bulkBusy = false; run.active = false;
+      res.aborted = true; res.remaining = Math.max(0, queue.length - processed);
+      persistAll();
+      w.stage = "error"; w.errorTitle = "가져오기를 마치지 못했어요";
+      w.errorMsg = (err && err.message ? err.message : String(err)) + " · 이미 연결된 사진 " + res.linked + "장은 그대로 남아 있어요 · 같은 .zip을 다시 고르면 이어서 연결해요.";
+      w.run = null; w.progress = null;
+      renderImportArea();
+    });
+  }
+  function abortZipImport() {
+    var w = state.importWizard;
+    if (w && w.run && w.run.active) { w.run.aborted = true; var b = $("#importAbortBtn"); if (b) { b.disabled = true; b.textContent = "중단 중…"; } }
+  }
+  /* .zip 파일 선택: ZIP 인덱스 → JSON → 사진 대조 → zip-preview. R2 미연결이면 안내만. */
+  function runZipImportSelect(f, sizeLabel) {
+    var w = state.importWizard;
+    if (!r2PhotoAvailable()) {
+      w.stage = "zip-need-r2"; w.fileName = f.name; w.fileSizeLabel = sizeLabel;
+      renderImportArea(); return;
+    }
+    w = { stage: "parsing", kind: "zip", fileName: f.name, fileSizeLabel: sizeLabel, steps: [
+      { label: "ZIP 파일 여는 중…", state: "run" }, { label: "Day One JSON 찾는 중…", state: "wait" }, { label: "사진 목록 대조 중…", state: "wait" }
+    ] };
+    state.importWizard = w;
+    renderImportArea();
+    var setStep = function (i) { w.steps.forEach(function (s, k) { s.state = k < i ? "done" : (k === i ? "run" : "wait"); }); renderImportArea(); };
+    setTimeout(function () {
+      zipOpen(f).then(function (zip) {
+        var needDeflate = (zip.entries || []).some(function (e) { return e.method === 8; });
+        if (needDeflate && !zipDeflateRawSupported()) throw new Error("이 브라우저는 ZIP 압축 해제를 지원하지 않아요 · 최신 Chrome에서 다시 시도해 주세요");
+        setStep(1);
+        return readDayOneZipJson(zip).then(function (jr) {
+          setStep(2);
+          var plan = analyzeDayOneZip(zip, jr.entries, { jsonFiles: jr.files, fileName: f.name, fileSizeLabel: sizeLabel });
+          plan.zipEntries = zip.entries.length; plan.zip64 = zip.zip64;
+          w.stage = "zip-preview"; w.zipPlan = plan; w.zipFile = f;
+          renderImportArea();
+          var area = $("#importArea"); if (area) { try { area.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {} }
+        });
+      }).catch(function (err) {
+        w.stage = "error"; w.errorTitle = "ZIP을 읽지 못했어요"; w.errorMsg = (err && err.message) || String(err);
+        renderImportArea();
+      });
+    }, 80);
+  }
+
+  /* ============================================================
      5. 일기 상세
      ============================================================ */
   /* v1.2.7 — 상세 좌우 스와이프(이전/다음 일기): 휴지통이 아닌 전체 일기를 날짜+시각 오름차순(과거→최신)으로 정렬해 인접 일기로 이동 */
@@ -4519,33 +5111,187 @@
     var ni = idx + dir;
     return { entry: (ni >= 0 && ni < list.length) ? list[ni] : null, index: idx, total: list.length };
   }
+  /* v1.2.9 — 상세 3패널 캐러셀: [이전 | 현재 | 다음] 패널을 한 트랙에 나란히 두고 손가락을 따라 통째로 움직인다.
+     - 드래그 중에는 실제 이웃 일기 패널이 화면 안으로 그대로 따라 들어온다(단일 시트 교체/스프링 튕김 폐기).
+     - 손을 놓으면 cubic-bezier(0.22, 1, 0.36, 1) 220ms 로 이웃 패널 위치(-200%/0%) 또는 제자리(-100%)에 스프링 없이 정착.
+     - transitionend 순간 패널 DOM 노드를 한 칸 재사용·이동하고 트랙을 즉시 -100%로 무깜빡임 리셋 + 새로 바깥에 생긴 인접 패널 1개만 렌더. */
+  var DETAIL_CAR_MS = 220;
+  var DETAIL_CAR_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+  var detailCar = { order: [], idx: -1, ids: [null, null, null], els: [null, null, null], track: null, w: 0, x: 0, anim: null, seq: 0 };
+  function detailEntryById(id) { return id ? (state.entries.find(function (x) { return x.id === id; }) || null) : null; }
+  function detailViewportW() {
+    var vp = $("#detailViewport");
+    var w = vp ? vp.clientWidth : 0;
+    if (!w) { var sh = $("#detailSheet"); w = sh ? sh.clientWidth : 0; }
+    return w || 390;
+  }
+  /* 지금 화면 중앙에 있는 패널(세로 스크롤·쓸어내려 닫기 기준) */
+  function detailCurrPanelEl() {
+    if (detailCar.els && detailCar.els[1] && detailCar.els[1].parentNode) return detailCar.els[1];
+    return document.querySelector("#detailSheet .detail-panel[data-slot='curr']");
+  }
+  function detailTrackSetX(x, animate) {
+    var car = detailCar; if (!car.track) return;
+    car.track.style.transition = animate ? ("transform " + DETAIL_CAR_MS + "ms " + DETAIL_CAR_EASE) : "none";
+    car.track.style.transform = "translate3d(" + (+x).toFixed(2) + "px, 0, 0)";
+    car.x = +x || 0;
+  }
+  function detailCarPanelEl(entry, slot) {
+    var p = document.createElement("section");
+    p.className = "detail-panel" + (entry ? "" : " is-blank");
+    p.setAttribute("data-slot", slot);
+    if (entry) { p.setAttribute("data-entry-id", entry.id); p.innerHTML = detailPanelHtml(entry); }
+    return p;
+  }
+  function detailSyncTopbar(e) {
+    var bar = document.querySelector("#detailSheet .detail-topbar"); if (!bar) return;
+    var solid = !(e && entryPhotos(e).length > 0);
+    Array.prototype.forEach.call(bar.querySelectorAll(".dt-btn"), function (b) { b.classList.toggle("solid", solid); });
+  }
+  function detailCarFinishNow() {
+    var car = detailCar;
+    if (!car.anim) return;
+    if (car.anim.timer) { clearTimeout(car.anim.timer); car.anim.timer = null; }
+    try { car.anim.finish(null, true); } catch (e) {}
+  }
+  /* 진행 중인 정착 애니메이션을 지금 그려진 위치에서 멈추고(transition none) 그 자리를 새 제스처의 출발점으로 넘긴다.
+     v1.2.9 — 정착 방향이 이웃(dir≠0)이었다면 손가락이 잡는 순간 그 이동을 논리적으로 먼저 반영(shift)하고
+     x += dir*W 로 시각 위치를 그대로 유지한다 → 연타 스와이프도 한 번에 한 칸씩 정확히 누적. */
+  function detailCarFreeze() {
+    var car = detailCar; if (!car.track) return null;
+    var W = detailViewportW();
+    car.w = W;
+    var x = car.x;
+    try {
+      var cm = getComputedStyle(car.track).transform;
+      if (cm && cm !== "none") {
+        if (window.DOMMatrixReadOnly) { var M = new DOMMatrixReadOnly(cm); x = M.m41 || 0; }
+        else { var mm = cm.match(/matrix\(([^)]+)\)/); if (mm) { var p = mm[1].split(","); x = parseFloat(p[4]) || 0; } }
+      }
+    } catch (e) {}
+    var resumeTarget = -W;
+    if (car.anim) {
+      var an = car.anim, adir = an.dir || 0;
+      resumeTarget = (typeof an.target === "number") ? an.target : -W;
+      car.anim = null; an.done = true;
+      if (an.timer) { clearTimeout(an.timer); an.timer = null; }
+      try { if (an.track) an.track.removeEventListener("transitionend", an.finish); } catch (e) {}
+      if (adir !== 0) {
+        detailCarShift(adir);
+        x += adir * W;
+      }
+      resumeTarget = -W; // 이미 결정된 이동은 위에서 반영했으므로 새 제스처는 휴식 위치(-100%) 기준으로 이어간다
+    }
+    car.track.style.transition = "none";
+    car.track.style.transform = "translate3d(" + (+x).toFixed(2) + "px, 0, 0)";
+    car.x = x;
+    return { x: x, resumeTarget: resumeTarget, moved: Math.abs(x + W) > 0.5 };
+  }
+  /* 정착 후 패널 노드 한 칸 재사용·이동(시각 깜빡임 0) — 지금 중앙에 있던 패널이 새 현재 패널이 된다. */
+  function detailCarShift(dir) {
+    var car = detailCar;
+    if (!car.track || !car.els[1]) return;
+    var old = car.els.slice();
+    var newId = null, newEl = null;
+    if (dir > 0) {
+      var ni = car.idx + 2;
+      newId = (ni >= 0 && ni < car.order.length) ? car.order[ni].id : null;
+      if (old[0] && old[0].parentNode === car.track) car.track.removeChild(old[0]);
+      newEl = detailCarPanelEl(detailEntryById(newId), "next");
+      car.track.appendChild(newEl);
+      car.els = [old[1], old[2], newEl];
+      car.ids = [car.ids[1], car.ids[2], newId];
+      car.idx = car.idx + 1;
+    } else {
+      var pi = car.idx - 2;
+      newId = (pi >= 0 && pi < car.order.length) ? car.order[pi].id : null;
+      if (old[2] && old[2].parentNode === car.track) car.track.removeChild(old[2]);
+      newEl = detailCarPanelEl(detailEntryById(newId), "prev");
+      car.track.insertBefore(newEl, old[0]);
+      car.els = [newEl, old[0], old[1]];
+      car.ids = [newId, car.ids[0], car.ids[1]];
+      car.idx = car.idx - 1;
+    }
+    var slots = ["prev", "curr", "next"];
+    car.els.forEach(function (el, i) {
+      if (!el) return;
+      el.setAttribute("data-slot", slots[i]);
+      el.classList.toggle("is-blank", !car.ids[i]);
+    });
+    state.detailId = car.ids[1];
+    detailSyncTopbar(detailEntryById(state.detailId));
+    hydrateR2Photos(car.els[1]);
+    var seq = car.seq;
+    if (newEl && newId) setTimeout(function () {
+      if (detailCar.seq === seq && newEl.parentNode === detailCar.track && detailCar.els.indexOf(newEl) >= 0) hydrateR2Photos(newEl);
+    }, 60);
+  }
+  /* dir +1 = 다음(왼쪽으로 밀기 → -200%) · -1 = 이전(오른쪽으로 당기기 → 0%) · 0 = 제자리(-100%) */
+  function detailCarSettle(dir) {
+    var car = detailCar;
+    if (!car.track || !car.els[1]) return false;
+    var W = car.w || detailViewportW();
+    if (dir > 0 && !car.ids[2]) dir = 0;
+    if (dir < 0 && !car.ids[0]) dir = 0;
+    var target = dir > 0 ? -2 * W : (dir < 0 ? 0 : -W);
+    var token = ++car.seq;
+    var dur = DETAIL_CAR_MS;
+    var track = car.track;
+    var an = { token: token, dir: dir, target: target, track: track, done: false, timer: null };
+    an.finish = function (ev, force) {
+      if (!force && ev && (ev.target !== track || ev.propertyName !== "transform")) return;
+      if (an.done) return; an.done = true;
+      try { track.removeEventListener("transitionend", an.finish); } catch (e) {}
+      if (an.timer) { clearTimeout(an.timer); an.timer = null; }
+      if (detailCar.anim !== an) return;
+      detailCar.anim = null;
+      if (dir !== 0) detailCarShift(dir);
+      track.style.transition = "none";
+      track.style.transform = "translate3d(" + (-W).toFixed(2) + "px, 0, 0)";
+      detailCar.x = -W;
+      try { var sh = $("#detailSheet"); if (sh) { sh.classList.remove("swipe-dragging", "detail-swiping"); sh.style.transition = ""; } } catch (e2) {}
+      try { var bd = document.querySelector("#detailRoot .modal-backdrop"); if (bd) { bd.style.transition = ""; bd.style.opacity = ""; bd.style.willChange = ""; } } catch (e3) {}
+    };
+    car.anim = an;
+    track.style.transition = "none";
+    track.style.transform = "translate3d(" + (+car.x).toFixed(2) + "px, 0, 0)";
+    try { void track.offsetWidth; } catch (e) {}
+    track.style.transition = "transform " + dur + "ms " + DETAIL_CAR_EASE;
+    requestAnimationFrame(function () {
+      if (detailCar.anim !== an || an.done) return;
+      track.style.transform = "translate3d(" + target + "px, 0, 0)";
+      detailCar.x = target;
+    });
+    an.timer = setTimeout(function () { an.finish(null, true); }, dur + 90);
+    try { track.addEventListener("transitionend", an.finish); } catch (e4) {}
+    return true;
+  }
   function detailStep(dir, from) {
     if (state.detailId == null) return null;
-    var adj;
-    if (from && from.list) { // v1.2.8 — 제스처 중 캐시해 둔 정렬 목록 재사용(전체 재정렬 0)
-      var ni = from.index + dir;
-      adj = { entry: (ni >= 0 && ni < from.list.length) ? from.list[ni] : null, index: from.index, total: from.list.length };
-    } else {
-      adj = detailAdjacent(state.detailId, dir);
-    }
-    if (!adj.entry) return null;
-    state.detailId = adj.entry.id;
-    renderDetail({ deferR2: !!(from && from.deferR2) });
-    var sc = $("#detailSheet .detail-scroll"); if (sc) sc.scrollTop = 0;
-    return adj.entry;
+    if (!detailCar.track || detailCar.ids[1] !== state.detailId) renderDetail();
+    if (!detailCar.track) return null;
+    detailCarFinishNow(); // 진행 중 정착이 있으면 먼저 마무리 → 연타해도 정확히 한 칸씩
+    var targetId = dir > 0 ? detailCar.ids[2] : detailCar.ids[0];
+    if (!targetId) return null;
+    detailCar.w = detailViewportW();
+    detailTrackSetX(-detailCar.w, false);
+    detailCarSettle(dir);
+    return detailEntryById(targetId);
   }
   function openDetail(id) {
     var e = state.entries.find(function (x) { return x.id === id; });
     if (!e) return;
     navGuardPush();
     state.detailId = id;
+    /* v1.2.9 — 뷰포트 폭을 정확히 재려면 먼저 보이게 한 뒤 렌더한다(PC 넓은 화면에서 W=390 폴백 방지) */
+    $("#detailRoot").hidden = false;
     renderDetail();
     resetSheetMotion($("#detailSheet")); // v1.2.7 — 이전 스와이프 인라인 스타일 정리 후 열기(진입 애니메이션 정상)
-    $("#detailRoot").hidden = false;
     lockBodyScroll(true);
-    var sc = $("#detailSheet .detail-scroll"); if (sc) sc.scrollTop = 0;
+    var cp = document.querySelector("#detailSheet .detail-panel[data-slot='curr']"); if (cp) cp.scrollTop = 0;
   }
   function closeDetail() {
+    detailCarFinishNow();
     $("#detailRoot").hidden = true;
     state.detailId = null;
     if (!anyOverlayOpen()) lockBodyScroll(false);
@@ -4587,22 +5333,24 @@
     state.memDate = today.slice(0, 4) + "-" + pick; state.memYear = null; renderMemories();
     return state.memDate;
   }
-  function renderDetail(opts) {
-    var deferR2 = !!(opts && opts.deferR2); // v1.2.8 — 좌우 스와이프 전환 중에는 R2 presign 로드를 전환 끝난 뒤로 미룬다
-    var e = state.entries.find(function (x) { return x.id === state.detailId; });
-    if (!e) { closeDetail(); return; }
-    var sheet = $("#detailSheet");
+  function detailTopbarHtml(hasPhoto) {
+    var topCls = hasPhoto ? "dt-btn" : "dt-btn solid";
+    return '<div class="detail-topbar"><button class="' + topCls + '" type="button" id="detailCloseBtn" aria-label="닫기">' + icon("x") + '</button>' +
+      '<div class="dt-actions"><button class="' + topCls + '" type="button" id="detailEditBtn" aria-label="수정">' + icon("pencil") + '</button><button class="' + topCls + '" type="button" id="detailDeleteBtn" aria-label="삭제">' + icon("trash") + "</button></div></div>";
+  }
+  /* v1.2.9 — 3패널 캐러셀의 한 패널(히어로 + 본문) HTML. 상단 ✕/✏️/🗑️ 바는 시트에 고정(detailTopbarHtml)이라
+     패널이 옆으로 움직여도 버튼은 제자리다. */
+  function detailPanelHtml(e) {
     var ph = entryPhotos(e);
     var total = entryPhotoCount(e);
     var hero;
     if (ph.length) {
       /* v1.1.6 — 상세 히어로는 1600px fullSrc 우선. 로컬이 없고 r2Key만 있으면 R2에서 presignGet으로 불러온다. */
-      var heroRemote = !(ph[0].fullSrc || ph[0].src) && !!ph[0].r2Key;
+      var heroRemote = !ph[0].fullSrc && (!ph[0].src || (ph[0].remoteThumb && ph[0].r2Key)) && !!ph[0].r2Key;
       hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + (heroRemote ? " is-r2" : "") + '">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt, decoding: "async" }) + (heroRemote ? r2NoteHtml() : "") + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
     } else {
       hero = '<div class="detail-hero no-photo"></div>';
     }
-    var topCls = ph.length ? "dt-btn" : "dt-btn solid";
     var metaChips = "";
     if (e.location) metaChips += '<span class="chip">' + icon("pin") + esc(e.location) + "</span>";
     var dws = weatherSnapshot(e.weather);
@@ -4611,7 +5359,7 @@
     var paras = String(e.body || "").split(/\n{2,}/).map(function (p) { return p.trim(); }).filter(Boolean);
     var bodyHtml = paras.length ? paras.map(function (p) { return "<p>" + esc(p).replace(/\n/g, "<br>") + "</p>"; }).join("") : '<p style="color:var(--text-3)">내용이 없어요.</p>';
     var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x) {
-      var xRemote = !(x.fullSrc || x.src) && !!x.r2Key;
+      var xRemote = !x.fullSrc && (!x.src || (x.remoteThumb && x.r2Key)) && !!x.r2Key;
       return '<figure style="margin:0;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--surface-2)">' + photoImgHtml(x, { hi: true, alt: x.alt, decoding: "async", style: "width:100%;height:100%;object-fit:cover" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<figcaption class="ai-badge ai-badge-gallery">AI 삽화</figcaption>' : "") + '</figure>';
     }).join("") + "</div>" : "";
     var rawPhotos = e.photos || [];
@@ -4630,7 +5378,9 @@
     var aiRemoveRow = aiPhotoCount
       ? '<div class="ai-illus-own" id="detailAiOwn"><span class="ai-illus-own-t">' + icon("sparkles") + 'AI 삽화 ' + aiPhotoCount + '장 · 언제든 지울 수 있어요</span><button class="ai-illus-remove" type="button" id="detailAiRemoveBtn">' + icon("trash") + 'AI 삽화 지우기</button></div>'
       : "";
-    var refNote = (e.photoRefs && ph.length === 0) ? '<div class="detail-photo-note">' + icon("image") + "<span>Day One 사진 참조 " + e.photoRefs + "개 — ZIP 백업의 photos 폴더와 함께 가져오면 원본이 연결돼요. 지금은 참조만 보관하고 있어요.</span></div>" : "";
+    /* v1.2.9 — Day One 사진 참조가 남아 있으면(ZIP에 없었거나 아직 연결 전) 안내 */
+    var refNote = (e.photoRefs > 0 && ph.length === 0) ? '<div class="detail-photo-note">' + icon("image") + "<span>Day One 사진 참조 " + e.photoRefs + "개 — ZIP 백업의 photos 폴더와 함께 가져오면 원본이 연결돼요. 지금은 참조만 보관하고 있어요.</span></div>"
+      : (e.photoRefs > 0 ? '<div class="detail-photo-note">' + icon("image") + "<span>Day One 사진 참조 " + e.photoRefs + "개 — 아직 연결되지 않았어요. 같은 ZIP 백업을 다시 고르면 이어서 연결돼요.</span></div>" : "");
     var revs = state.revs[e.id] || [];
     var revBox = revs.length ? '<div class="rev-box"><div class="rb-ic">' + icon("history") + '</div><div class="rb-text"><b>이전 버전 ' + revs.length + "개 보관 중</b>마지막 수정 전 스냅샷 · " + esc(fmtStamp(revs[revs.length - 1].savedAt)) + '</div><button class="btn btn-outline btn-xs" type="button" id="detailRestoreRev">되돌리기</button></div>' : "";
     var srcLabel = e.source === "dayone" ? "Day One에서 가져옴" : "데이로그에서 작성";
@@ -4648,11 +5398,7 @@
         "<span>" + memYearLabels.map(function (y) { return y + "년"; }).join(" · ") + " — 다른 해 같은 날의 일기를 추억 탭에서 한눈에 비교해요</span></span>" +
         '<span class="dml-arrow">' + icon("chev-right") + "</span></button>"
       : "";
-    sheet.innerHTML =
-      '<div class="sheet-grip" aria-hidden="true"><span></span></div>' +
-      '<div class="detail-scroll">' + hero +
-      '<div class="detail-topbar"><button class="' + topCls + '" type="button" id="detailCloseBtn" aria-label="닫기">' + icon("x") + '</button>' +
-      '<div class="dt-actions"><button class="' + topCls + '" type="button" id="detailEditBtn" aria-label="수정">' + icon("pencil") + '</button><button class="' + topCls + '" type="button" id="detailDeleteBtn" aria-label="삭제">' + icon("trash") + "</button></div></div>" +
+    return hero +
       '<div class="detail-body-wrap">' +
       '<div class="detail-date">' + esc(fmtDateLong(e.date)) + " · " + esc(fmtTime(e.time)) + "</div>" +
       '<h2 class="detail-title">' + esc(e.title || "(제목 없음)") + "</h2>" +
@@ -4664,9 +5410,46 @@
       '<div class="detail-info-row"><span class="di-l">' + icon("timer") + '마지막 수정</span><span class="di-v">' + esc(fmtStamp(e.updatedAt || e.createdAt)) + "</span></div>" +
       '<div class="detail-info-row"><span class="di-l">' + icon("key") + '기록 ID</span><span class="di-v mono">' + esc(idLabel) + "</span></div>" +
       "</div>" + revBox +
-      "</div></div>";
-    /* v1.2.7 — 하단 고정 [수정·삭제] 바 삭제: 상단 우측 ✏️(#detailEditBtn)·🗑️(#detailDeleteBtn) 아이콘과 중복 → 본문 스크롤 영역이 하단 안전영역까지 넓어진다 */
-    if (!deferR2) hydrateR2Photos(sheet);
+      "</div>";
+  }
+  function renderDetail(opts) {
+    var deferR2 = !!(opts && opts.deferR2);
+    var e = state.entries.find(function (x) { return x.id === state.detailId; });
+    if (!e) { closeDetail(); return; }
+    var sheet = $("#detailSheet");
+    var order = detailOrderAsc();
+    var idx = order.findIndex(function (x) { return x.id === e.id; });
+    detailCar.seq++;
+    detailCar.order = order; detailCar.idx = idx; detailCar.anim = null;
+    var ids = [idx > 0 ? order[idx - 1].id : null, e.id, (idx >= 0 && idx < order.length - 1) ? order[idx + 1].id : null];
+    detailCar.ids = ids;
+    var track = document.createElement("div"); track.className = "detail-track"; track.id = "detailTrack";
+    detailCar.track = track; detailCar.els = [];
+    ["prev", "curr", "next"].forEach(function (slot, i) {
+      var el = detailCarPanelEl(i === 1 ? e : detailEntryById(ids[i]), slot);
+      detailCar.els.push(el); track.appendChild(el);
+    });
+    sheet.innerHTML = '<div class="sheet-grip" aria-hidden="true"><span></span></div>' + detailTopbarHtml(entryPhotos(e).length > 0) +
+      '<div class="detail-viewport" id="detailViewport"></div>';
+    var vp = $("#detailViewport"); vp.appendChild(track);
+    detailCar.w = vp.clientWidth || detailViewportW();
+    detailTrackSetX(-detailCar.w, false);
+    var seq = detailCar.seq;
+    if (detailCar.w === 390 && (vp.clientWidth || 0) === 0) {
+      /* 아직 숨김 상태에서 렌더된 경우 — 보이게 된 뒤 실제 폭으로 트랙 위치 재설정 */
+      requestAnimationFrame(function () {
+        if (detailCar.seq !== seq || detailCar.anim || swipeClose) return;
+        var w2 = detailViewportW();
+        if (w2 && w2 !== detailCar.w) { detailCar.w = w2; detailTrackSetX(-w2, false); }
+      });
+    }
+    hydrateR2Photos(detailCar.els[1]);
+    /* 인접 패널의 R2 사진은 슬라이드가 끝난 뒤(또는 잠깐 뒤) 조용히 hydrate — 드래그 중 메인 스레드 여유 */
+    setTimeout(function () {
+      if (detailCar.seq !== seq) return;
+      hydrateR2Photos(detailCar.els[0]);
+      hydrateR2Photos(detailCar.els[2]);
+    }, deferR2 ? 0 : 90);
   }
   function deleteEntryFlow(id, opts) {
     opts = opts || {};
@@ -6590,6 +7373,8 @@
       if (t.closest("#importDropBtn")) { $("#dayoneFile").click(); return; }
       if (t.closest("#importResetBtn")) { state.importWizard = { stage: "idle" }; renderImportArea(); return; }
       if (t.closest("#importMergeBtn")) { mergeImported(); return; }
+      if (t.closest("#importZipStartBtn")) { startZipImportRun(); return; }
+      if (t.closest("#importAbortBtn")) { abortZipImport(); return; }
       if (t.closest("#importCancelBtn")) { state.importWizard = { stage: "idle" }; renderImportArea(); return; }
       var ef = t.closest("[data-fmt]"); if (ef && t.closest("#exportSeg")) { state.selectedExportFmt = ef.getAttribute("data-fmt"); renderBackup(); return; }
       if (t.closest("#exportBtn")) { doExport(); return; }
@@ -6689,12 +7474,14 @@
       if (ev.target.closest(".modal-backdrop") || ev.target.closest("#pdfCloseBtn")) { closePdfPreview(); return; }
       if (ev.target.closest("#pdfPrintBtn")) { printPdf(); return; }
     });
-    // Day One 파일 선택
+    // Day One 파일 선택 — .json(글만) / .zip(JSON + photos/ 폴더 사진 자동 연결)
     $("#dayoneFile").addEventListener("change", function (ev) {
       var f = ev.target.files && ev.target.files[0];
       ev.target.value = "";
       if (!f) return;
       var sizeLabel = f.size > 1048576 ? (f.size / 1048576).toFixed(1) + "MB" : Math.max(1, Math.round(f.size / 1024)) + "KB";
+      var isZip = /\.zip$/i.test(f.name || "") || f.type === "application/zip" || f.type === "application/x-zip-compressed";
+      if (isZip) { runZipImportSelect(f, sizeLabel); return; }
       var reader = new FileReader();
       reader.onload = function () {
         try {
@@ -6717,7 +7504,10 @@
       if (ev.target.closest(".modal-backdrop") || ev.target.closest("#detailCloseBtn")) { closeDetail(); return; }
       var pSave = ev.target.closest("[data-photo-save]");
       if (pSave) {
-        var eSave = state.entries.find(function (x) { return x.id === state.detailId; });
+        /* v1.2.9 — 3패널 캐러셀: 버튼이 속한 패널의 일기 기준(사진 인덱스가 그 일기의 것) */
+        var pPanel = pSave.closest(".detail-panel");
+        var pEntryId = (pPanel && pPanel.getAttribute("data-entry-id")) || state.detailId;
+        var eSave = state.entries.find(function (x) { return x.id === pEntryId; });
         if (eSave) downloadEntryPhoto(eSave, Number(pSave.getAttribute("data-photo-save")));
         return;
       }
@@ -7000,6 +7790,15 @@
     biometric: { nativeAvailable: nativeBiometricAvailable, requestNative: requestNativeBiometric, webAuthnPlatformAvailable: webAuthnPlatformAvailable },
     lockApi: { state: lock, showLock: showLock, hideLock: hideLock, attemptUnlock: attemptUnlock, scheduleAuto: scheduleAutoBiometric },
     importApi: { merge: mergeImported, parse: parseDayOnePayload },
+    // v1.2.9 진단 훅 — Day One .zip(JSON + photos/) 사진 자동 가져오기
+    zipApi: {
+      open: zipOpen, readEntry: zipReadEntry, readText: zipReadText, inflateRaw: zipInflateRaw, deflateRawSupported: zipDeflateRawSupported,
+      analyze: analyzeDayOneZip, photoToWebp: zippedPhotoToWebp, start: startZipImportRun, abort: abortZipImport, select: runZipImportSelect,
+      plan: function () { var w = state.importWizard; return (w && w.zipPlan) ? { newCount: w.zipPlan.newCount, existingCount: w.zipPlan.existingCount, linkCount: w.zipPlan.linkCount, alreadyCount: w.zipPlan.alreadyCount, missingCount: w.zipPlan.missingCount, heicLikely: w.zipPlan.heicLikely, totalRefs: w.zipPlan.totalRefs, zipPhotoCount: w.zipPlan.zipPhotoCount, jsonFiles: w.zipPlan.jsonFiles.slice(), zipEntries: w.zipPlan.zipEntries, zip64: w.zipPlan.zip64 } : null; },
+      run: function () { var w = state.importWizard; return (w && w.run) ? { active: w.run.active, aborted: w.run.aborted, total: w.run.total, processed: w.run.processed } : null; },
+      result: function () { var w = state.importWizard; return (w && w.result) ? deepCopy(w.result) : null; },
+      stage: function () { return state.importWizard ? state.importWizard.stage : ""; }
+    },
     setListLimit: function (n) { state.listLimit = Math.max(LIST_PAGE_SIZE, Number(n) || LIST_PAGE_SIZE); renderListContainer(); },
     // v1.1.1 진단 훅
     themeApi: { set: setTheme, resolved: resolvedTheme, current: function () { return state.prefs.theme; } },
@@ -7019,10 +7818,12 @@
     memPickApi: { open: openMemPick, close: closeMemPick, apply: applyMemPick },
     swipeApi: {
       dist: SWIPE_CLOSE_DIST, vel: SWIPE_CLOSE_VEL, flickDist: SWIPE_CLOSE_FLICK_DIST, zone: EDGE_ZONE, detailEdgeYield: DETAIL_EDGE_YIELD,
-      detailDist: DETAIL_SWIPE_DIST, detailVel: DETAIL_SWIPE_VEL, detailFlick: DETAIL_SWIPE_FLICK_DIST,
-      // v1.2.8 — 상세 좌우 전환 1단계 슬라이드 상태(새 제스처가 이어받으면 즉시 null)
-      detailAnim: function () { return detailSlideAnim ? { token: detailSlideAnim.token, sheet: detailSlideAnim.sheet === $("#detailSheet") } : null; },
-      state: function () { return swipeClose ? { source: swipeClose.source, key: swipeClose.key, dragging: swipeClose.dragging, dy: swipeClose.dy, vy: swipeClose.vy, startX: swipeClose.startX, startY: swipeClose.startY, fromHead: swipeClose.fromHead, px: swipeClose.px, baseX: swipeClose.baseX, frozen: swipeClose.frozen, orderReady: !!swipeClose.order } : null; }
+      detailDist: DETAIL_SWIPE_DIST, detailVel: DETAIL_SWIPE_VEL, detailFlick: DETAIL_SWIPE_FLICK_DIST, detailRatio: DETAIL_SWIPE_DIST_RATIO, detailEdgeResist: DETAIL_SWIPE_EDGE_RESIST,
+      threshold: function (W) { return detailSwipeThreshold(W || detailViewportW()); },
+      // v1.2.9 — 상세 3패널 캐러셀 상태(정착 애니메이션·트랙 위치·패널 id)
+      detailAnim: function () { return detailCar.anim ? { token: detailCar.anim.token, dir: detailCar.anim.dir, target: detailCar.anim.target, ease: DETAIL_CAR_EASE, ms: DETAIL_CAR_MS } : null; },
+      carousel: function () { return { ready: !!detailCar.track, x: detailCar.x, w: detailCar.w, idx: detailCar.idx, ids: detailCar.ids.slice(), total: detailCar.order.length, anim: detailCar.anim ? { dir: detailCar.anim.dir, target: detailCar.anim.target } : null, seq: detailCar.seq }; },
+      state: function () { return swipeClose ? { source: swipeClose.source, key: swipeClose.key, dragging: swipeClose.dragging, dy: swipeClose.dy, vy: swipeClose.vy, startX: swipeClose.startX, startY: swipeClose.startY, fromHead: swipeClose.fromHead, px: swipeClose.px, dx: swipeClose.dx, vx: swipeClose.vx, edge: swipeClose.edge, baseX: swipeClose.baseX, frozen: swipeClose.frozen, carBase: swipeClose.carBase, carW: swipeClose.carW, carX: swipeClose.carX, axis: swipeClose.axis } : null; }
     },
     monthlyApi: { get: function () { return deepCopy(state.monthly); }, due: monthlyBackupDue, run: maybeRunMonthlyBackup, setEnabled: setMonthlyEnabled, file: MONTHLY_BACKUP_FILE },
     // v1.1.3(asset) AI 삽화 진단 훅
