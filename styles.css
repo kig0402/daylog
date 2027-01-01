@@ -39,6 +39,8 @@
   --font-serif: "Noto Serif KR", "Noto Serif CJK KR", Georgia, "Times New Roman", serif;
   --font-mono: "SFMono-Regular", Consolas, "Noto Sans Mono CJK KR", monospace;
   --font-scale: 1;
+  /* v1.2.4 — 추억 탭 날짜 바 전용 글자 배율: 큰 글자(115~130%)에서도 4개 컨트롤이 한 줄에 들어가도록 최대 110%까지만 커진다 */
+  --font-scale-datebar: min(var(--font-scale), 1.1);
   color-scheme: light;
 }
 
@@ -102,11 +104,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: roun
 /* ---------- 3. 레이아웃 ---------- */
 .sidebar { display: none; }
 .topbar {
-  /* v1.2.3 — 앱 상단 ‘데이로그’ 헤더: 앱 전반(목록·캘린더·추억·설정·백업)에서 상하 스크롤과 무관하게
-     항상 화면 맨 위에 고정(position: fixed). 불투명에 가까운 배경 + 블러 + 얇은 하단 구분선. */
+  /* v1.2.4 — 모바일에서는 상단 ‘데이로그’ 앱 제목 바(.topbar: 로고·제목 + 🔍 검색 + 🔒 잠금)를 통째로 숨긴다.
+     검색은 ‘목록’ 탭 상단 검색창, 즉시 잠금은 ‘설정·백업 › 잠금’ 메뉴를 그대로 쓰면 된다.
+     (PC ≥900px는 원래 사이드바를 쓰고 .topbar 는 이미 display:none — 아래 규칙은 모바일 전용) */
+  display: none;
   position: fixed; top: 0; left: 0; right: 0; z-index: 60;
   height: calc(56px + env(safe-area-inset-top, 0px));
-  display: flex; align-items: center; justify-content: space-between;
+  align-items: center; justify-content: space-between;
   padding: env(safe-area-inset-top, 0px) 16px 0;
   background: color-mix(in srgb, var(--bg) 90%, transparent);
   backdrop-filter: blur(18px) saturate(1.4);
@@ -133,9 +137,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: roun
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .icon-btn:active { transform: scale(.95); }
 
-/* v1.2.3 — 상단 헤더가 fixed 가 되어 본문(.main) 위쪽 여백으로 헤더 높이(56px + safe-area)를 확보한다.
-   첫 카드·제목이 헤더 밑에 가려지지 않는다. */
-.main { padding: calc(56px + env(safe-area-inset-top, 0px) + 6px) 16px calc(var(--tabbar-h) + 96px + env(safe-area-inset-bottom, 0px)); }
+/* v1.2.4 — 모바일 상단 헤더(.topbar 56px) 삭제 → 본문(.main) 위쪽 여백은 상태바 안전영역 + 8px 만.
+   v1.2.3에서 헤더에 가려지던 ‘설정 · 백업’ 제목(.backup-hero) 잘림도 함께 해소된다. */
+.main { padding: calc(env(safe-area-inset-top, 0px) + 8px) 16px calc(var(--tabbar-h) + 96px + env(safe-area-inset-bottom, 0px)); }
 .view { display: none; }
 .view.active { display: block; animation: viewIn .26s ease; }
 @keyframes viewIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -512,22 +516,25 @@ html[data-theme="dark"] .cal-weekdays span:last-child { color: #7FB4F0; }
 .dp-add { margin-top: 12px; }
 
 /* ---------- 7. 추억(과거의 오늘) ---------- */
-.mem-head { padding: 4px 0 0; }
+/* v1.2.4 — 날짜 바 한 줄 고정 + 상하 여백 슬림화(제목·부제·날짜 바 → 연도 칩·카드가 여백 없이 바로 붙는다) */
+.mem-head { padding: 2px 0 0; }
 .mem-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.mem-title { font-size: calc(24px * var(--font-scale)); font-weight: 800; letter-spacing: -.035em; line-height: 1.2; }
-.mem-sub { font-size: calc(13px * var(--font-scale)); color: var(--text-2); margin-top: 4px; font-weight: 500; }
+.mem-title { font-size: calc(24px * var(--font-scale)); font-weight: 800; letter-spacing: -.035em; line-height: 1.15; }
+.mem-sub { font-size: calc(13px * var(--font-scale)); color: var(--text-2); margin-top: 3px; font-weight: 500; }
 .mem-years-badge { flex: none; margin-top: 3px; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: calc(12px * var(--font-scale)); font-weight: 800; }
 .mem-years-badge .ic { width: 14px; height: 14px; }
-.mem-datepicker { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 14px 0 4px; }
-.date-arrow { width: 40px; height: 40px; border-radius: 13px; background: var(--surface); border: 1px solid var(--border); display: grid; place-items: center; color: var(--text-2); box-shadow: var(--shadow-sm); }
+/* v1.2.4 — 날짜 조작 줄: < [M월 D일 오늘] > [📅 날짜 선택 ▾] 4개 컨트롤을 항상 한 줄로(줄바꿈 0 · 가로 넘침 0)
+   · 360px 폭·130% 글자에서도 들어가도록: 화살표 34px · 패딩 슬림 · 글자는 최대 110%(--font-scale-datebar) */
+.mem-datepicker { display: flex; align-items: center; justify-content: center; flex-wrap: nowrap; gap: 6px; margin: 6px 0 0; min-width: 0; }
+.date-arrow { flex: none; width: 34px; height: 34px; border-radius: 11px; background: var(--surface); border: 1px solid var(--border); display: grid; place-items: center; color: var(--text-2); box-shadow: var(--shadow-sm); }
 .date-arrow:hover { color: var(--text); background: var(--surface-2); }
-.date-arrow .ic { width: 18px; height: 18px; stroke-width: 2.2; }
-.date-label { display: inline-flex; align-items: center; gap: 7px; height: 40px; padding: 0 16px; border-radius: 13px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-sm); font-size: calc(14.5px * var(--font-scale)); font-weight: 800; letter-spacing: -.02em; }
-.date-label .date-today-chip { height: 21px; padding: 0 7px; border-radius: 7px; background: var(--accent); color: #fff; font-size: calc(11px * var(--font-scale)); font-weight: 800; display: inline-flex; align-items: center; }
+.date-arrow .ic { width: 16px; height: 16px; stroke-width: 2.2; }
+.date-label { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 34px; padding: 0 8px; border-radius: 11px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-sm); font-size: calc(14.5px * var(--font-scale-datebar)); font-weight: 800; letter-spacing: -.02em; white-space: nowrap; }
+.date-label .date-today-chip { flex: none; height: 19px; padding: 0 4px; border-radius: 6px; background: var(--accent); color: #fff; font-size: calc(11px * var(--font-scale-datebar)); font-weight: 800; display: inline-flex; align-items: center; white-space: nowrap; }
 .date-label .date-today-chip.ghost { background: var(--surface-2); color: var(--text-2); }
 
-.mem-hero-wrap { margin-top: 14px; }
-.mem-year-pills { display: flex; gap: 6px; overflow-x: auto; padding: 2px 16px 12px; margin: 0 -16px; scrollbar-width: none; }
+.mem-hero-wrap { margin-top: 6px; }
+.mem-year-pills { display: flex; gap: 6px; overflow-x: auto; padding: 2px 16px 8px; margin: 0 -16px; scrollbar-width: none; }
 .mem-year-pills::-webkit-scrollbar { display: none; }
 .year-pill {
   flex: none; display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 10px;
@@ -1084,7 +1091,12 @@ html[data-theme="dark"] .toast { background: #2B323F; border: 1px solid #3A4250;
   .mem-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; }
   .mem-title { display: none; }
   .mem-sub { font-size: calc(13.5px * var(--font-scale)); margin-top: 0; }
-  .mem-datepicker { margin: 0; }
+  /* v1.2.4 — PC(≥900px)는 폭에 여유가 있으므로 날짜 바를 기존 크기 그대로 둔다(모바일 한 줄·슬림 규칙은 <900px 전용) */
+  .mem-datepicker { gap: 8px; margin: 0; }
+  .date-arrow { width: 40px; height: 40px; border-radius: 13px; }
+  .date-arrow .ic { width: 18px; height: 18px; }
+  .date-label { gap: 7px; height: 40px; padding: 0 16px; border-radius: 13px; font-size: calc(14.5px * var(--font-scale)); }
+  .date-label .date-today-chip { height: 21px; padding: 0 7px; border-radius: 7px; font-size: calc(11px * var(--font-scale)); }
   .mem-hero-wrap { margin-top: 20px; }
   .mem-year-pills { margin: 0; padding: 0 0 14px; }
   .mem-hero { margin: 0; padding: 0 0 8px; gap: 16px; }
@@ -1655,15 +1667,17 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
 .mp-hint.empty { background: var(--surface-2); color: var(--text-2); }
 /* 추억 탭 날짜 선택 버튼 (날짜 라벨 옆 컴팩트 필) */
 .mem-pick-btn {
-  flex: none; display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 11px;
-  border-radius: 12px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-sm);
-  color: var(--text-2); font-family: inherit; font-size: calc(12px * var(--font-scale)); font-weight: 800; letter-spacing: -.02em;
+  flex: none; display: inline-flex; align-items: center; gap: 3px; height: 34px; padding: 0 6px;
+  border-radius: 11px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-sm);
+  color: var(--text-2); font-family: inherit; font-size: calc(12px * var(--font-scale-datebar)); font-weight: 800; letter-spacing: -.02em;
   white-space: nowrap; -webkit-tap-highlight-color: transparent;
 }
 .mem-pick-btn:hover { color: var(--text); background: var(--surface-2); }
-.mem-pick-btn .mp-caret { font-size: calc(10px * var(--font-scale)); color: var(--accent-ink); line-height: 1; }
-.mem-datepicker { flex-wrap: wrap; row-gap: 8px; }
+.mem-pick-btn .mp-caret { font-size: calc(10px * var(--font-scale-datebar)); color: var(--accent-ink); line-height: 1; }
 @media (min-width: 900px) {
+  /* v1.2.4 — PC(≥900px)는 폭에 여유가 있으므로 [날짜 선택] 필도 기존 크기 그대로(모바일 한 줄·슬림 규칙은 <900px 전용) */
+  .mem-pick-btn { gap: 4px; height: 36px; padding: 0 11px; border-radius: 12px; font-size: calc(12px * var(--font-scale)); }
+  .mem-pick-btn .mp-caret { font-size: calc(10px * var(--font-scale)); }
   .cal-jump-sheet { max-width: 440px; border-radius: 24px; }
   .mem-pick-sheet { max-width: 480px; border-radius: 24px; }
   .cj-head { padding-top: 16px; }
@@ -1792,7 +1806,7 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
   body.is-list-view .main {
     height: 100vh;
     height: 100dvh;
-    padding: calc(56px + env(safe-area-inset-top, 0px)) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
     overflow: hidden;
   }
   body.is-list-view #view-list.active {
@@ -1818,7 +1832,7 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
   body.is-backup-view .main {
     height: 100vh;
     height: 100dvh;
-    padding: calc(56px + env(safe-area-inset-top, 0px)) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
     overflow: hidden;
   }
   body.is-backup-view #view-backup.active {
@@ -1842,7 +1856,7 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
   body.is-mem-view .main {
     height: 100vh;
     height: 100dvh;
-    padding: calc(56px + env(safe-area-inset-top, 0px)) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
     overflow: hidden;
   }
   body.is-mem-view #view-memories.active {
@@ -1850,7 +1864,8 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
     height: 100%; min-height: 0; overflow: hidden;
     animation: none;
   }
-  body.is-mem-view #view-memories > .mem-head { flex: 0 0 auto; padding: 4px 16px 8px; border-bottom: 1px solid var(--border); }
+  /* v1.2.4 — 날짜 바 슬림화: 상단 고정 헤더의 아래 여백도 줄여 연도 칩·추억 카드가 바로 붙는다 */
+  body.is-mem-view #view-memories > .mem-head { flex: 0 0 auto; padding: 2px 16px 6px; border-bottom: 1px solid var(--border); }
   body.is-mem-view #memContent {
     flex: 1 1 auto; min-height: 0;
     overflow-y: auto; overflow-x: hidden;
@@ -1858,15 +1873,15 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
     -webkit-overflow-scrolling: touch;
     padding: 0 16px 24px;
   }
-  body.is-mem-view #memContent .mem-year-pills { padding-top: 8px; }
+  body.is-mem-view #memContent .mem-year-pills { padding-top: 2px; }
   /* 캘린더 탭이 활성일 때만 문서를 화면 높이에 고정 */
   body.is-cal-view { height: 100vh; height: 100dvh; overflow: hidden; }
-  /* v1.2.3 — 상단 헤더가 fixed(56px + safe-area)라 .main 높이는 화면 전체(100dvh) − 하단 탭바.
-     padding-top 56px 이 헤더 자리를 비워 주므로 가시 콘텐츠 높이는 이전(100dvh − 56 − 탭바)과 완전히 같다. */
+  /* v1.2.4 — 상단 헤더(.topbar) 삭제로 .main 높이는 화면 전체(100dvh) − 하단 탭바.
+     padding-top 은 상태바 안전영역 + 8px 뿐이라 달력·미리보기 영역이 56px 만큼 더 넓어진다. */
   body.is-cal-view .main {
     height: 100vh;
     height: 100dvh;
-    padding: calc(56px + env(safe-area-inset-top, 0px)) 16px calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 16px calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
     overflow: hidden;
   }
   body.is-cal-view #view-calendar.active {
@@ -1882,9 +1897,11 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
   body.is-cal-view .cal-today-btn { white-space: nowrap; }
   body.is-cal-view .cal-sub { margin-top: 2px; }
   body.is-cal-view .cal-wrap { flex: 0 0 auto; width: 100%; }
-  body.is-cal-view .cal-weekdays { gap: 4px; padding-bottom: 4px; }
-  body.is-cal-view .cal-grid { gap: 4px; }
-  body.is-cal-view .cal-cell { aspect-ratio: 1 / 1; border-radius: 11px; }
+  /* v1.2.4 — 상단 헤더(.topbar 56px) 삭제로 생긴 여유를 달력에 나눔: 칸 사이 간격 4→6px · 칸 비율 1/1→1/1.1
+     (요일줄과 날짜줄의 열 폭이 계속 일치하도록 둘 다 gap 6px · 6주 달력에서도 미리보기 카드가 스크롤 없이 다 보인다) */
+  body.is-cal-view .cal-weekdays { gap: 6px; padding-bottom: 5px; }
+  body.is-cal-view .cal-grid { gap: 6px; }
+  body.is-cal-view .cal-cell { aspect-ratio: 1 / 1.1; border-radius: 12px; }
   body.is-cal-view .cal-legend { padding: 6px 0 2px; }
   /* 하단 인라인 미리보기 — 남은 세로 공간을 꽉 채우고 내부만 스크롤 */
   body.is-cal-view #dayPanel {
