@@ -345,8 +345,24 @@ html[data-theme="dark"] .today-banner {
 .filter-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 4px 12px rgba(29, 155, 240, .28); }
 .filter-chip.on .cnt { color: rgba(255, 255, 255, .82); }
 
-.month-group { margin-top: 20px; }
-.month-head { display: flex; align-items: center; gap: 8px; padding: 0 2px 8px; }
+/* v1.2.5 — 목록 탭 년·월 헤더 ‘밀어올리기’(sticky section header push · iOS 기본 / 하루투두 캘린더 목록뷰 방식)
+   · 월마다 <section class="month-group"> 으로 묶여 있고, 그 안의 .month-head 가 스크롤 상자(#listContainer)의
+     top:0 에 붙는다(position: sticky). 섹션이 끝나는 순간 ‘다음 월 헤더’가 이전 월 헤더를 위로 밀어 올린다.
+   · 월 사이 여백은 margin 이 아니라 ‘이전 섹션 안쪽(ul.entry-list)의 padding-bottom’으로 준다 → 섹션 경계에 빈틈이 없어
+     (sticky 헤더의 하한 = 섹션 내용 상자 끝 = 다음 섹션 top) 다음 월 헤더의 top 이 이전 월 헤더의 bottom 에 정확히 닿는 순간부터 끊김 없이 밀려 올라간다.
+   · 헤더 배경은 테마 배경색(var(--bg)) 불투명 — 아래로 지나가는 카드 글자·썸네일이 비쳐 보이지 않는다(라이트·다크 공통).
+   · 헤더 높이는 padding-top 6 + 제목 한 줄(≈25) + padding-bottom 7 ≈ 38px — 붙어 있을 때 카드 글자를 가리지 않는다. */
+.month-group { margin-top: 0; padding: 0; }
+.month-group:first-child { padding-top: 12px; }
+.month-group > .entry-list { padding-bottom: 14px; }
+.month-group:last-of-type > .entry-list { padding-bottom: 0; }
+.month-head {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 2px 7px;
+  background: var(--bg);
+  box-shadow: 0 1px 0 var(--border);
+}
 .month-head h2 { font-size: calc(16px * var(--font-scale)); font-weight: 800; letter-spacing: -.025em; }
 .month-head .m-count { font-size: calc(12px * var(--font-scale)); color: var(--text-3); font-weight: 600; }
 .month-head .m-line { flex: 1; height: 1px; background: var(--border); }
@@ -580,6 +596,49 @@ html[data-theme="dark"] .cal-weekdays span:last-child { color: #7FB4F0; }
 .hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; font-size: calc(11.5px * var(--font-scale)); font-weight: 600; color: rgba(255, 255, 255, .82); }
 .hero-meta span { display: inline-flex; align-items: center; gap: 3px; }
 .hero-meta .ic { width: 12px; height: 12px; }
+
+/* ============================================================
+   v1.2.5 — 사진 없는 ‘텍스트 추억’ 히어로 카드: 너무 어둡던(#1B2430 + 어두운 오버레이) 배경 → 앱 기본 하늘색 톤
+   · 라이트: 부드러운 연한 하늘색 그라데이션 + 은은한 하늘 테두리 + 진한 네이비 글자(명도 대비 ≥ 4.5:1)
+   · 다크: 눈부시지 않은 딥 스카이 네이비 그라데이션 + 밝은 글자
+   · 사진 있는 카드(.is-text 없음)는 기존 어두운 오버레이 + 흰 글자 그대로 유지. */
+.hero-card.is-text {
+  color: #0F2540;
+  background: linear-gradient(155deg, #F0F7FF 0%, #DCEEFF 55%, #C7E2FD 100%);
+  border: 1px solid #C2DDF8;
+  box-shadow: 0 14px 30px rgba(29, 155, 240, .16);
+}
+.hero-card.is-text:hover { box-shadow: 0 18px 36px rgba(29, 155, 240, .22); }
+.hero-card.is-text::after { background: none; }
+.hero-card.is-text .hero-img-plain {
+  background:
+    radial-gradient(120% 75% at 88% 0%, rgba(255, 255, 255, .9) 0%, rgba(255, 255, 255, 0) 62%),
+    radial-gradient(95% 60% at 0% 100%, rgba(29, 155, 240, .18) 0%, rgba(29, 155, 240, 0) 72%);
+}
+.hero-card.is-text .hero-year .hy-num { color: #0F2540; text-shadow: none; }
+.hero-card.is-text .hero-year .hy-ago { background: rgba(255, 255, 255, .78); border-color: #B9D8F7; color: #1560A8; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.hero-card.is-text .hero-title { color: #24405F; opacity: 1; }
+.hero-card.is-text .hero-quote { color: #0F2540; text-shadow: none; }
+.hero-card.is-text .hero-meta { color: #4A6583; }
+.hero-card.is-text .hero-meta .hero-wx { background: rgba(255, 255, 255, .8); border-color: #B9D8F7; color: #1560A8; }
+html[data-theme="dark"] .hero-card.is-text {
+  color: #EAF3FF;
+  background: linear-gradient(155deg, #13263B 0%, #1B3654 100%);
+  border-color: #27486B;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, .45);
+}
+html[data-theme="dark"] .hero-card.is-text:hover { box-shadow: 0 18px 36px rgba(0, 0, 0, .55); }
+html[data-theme="dark"] .hero-card.is-text .hero-img-plain {
+  background:
+    radial-gradient(120% 75% at 88% 0%, rgba(120, 190, 255, .22) 0%, rgba(120, 190, 255, 0) 62%),
+    radial-gradient(95% 60% at 0% 100%, rgba(56, 182, 255, .14) 0%, rgba(56, 182, 255, 0) 72%);
+}
+html[data-theme="dark"] .hero-card.is-text .hero-year .hy-num { color: #EAF3FF; text-shadow: 0 2px 16px rgba(0, 0, 0, .3); }
+html[data-theme="dark"] .hero-card.is-text .hero-year .hy-ago { background: rgba(120, 190, 255, .16); border-color: rgba(140, 205, 255, .34); color: #BFE1FF; }
+html[data-theme="dark"] .hero-card.is-text .hero-title { color: #C9DFF7; opacity: 1; }
+html[data-theme="dark"] .hero-card.is-text .hero-quote { color: #F2F8FF; text-shadow: none; }
+html[data-theme="dark"] .hero-card.is-text .hero-meta { color: #A9C4E2; }
+html[data-theme="dark"] .hero-card.is-text .hero-meta .hero-wx { background: rgba(120, 190, 255, .16); border-color: rgba(140, 205, 255, .32); color: #BFE1FF; }
 
 .mem-empty { margin-top: 14px; padding: 34px 18px; text-align: center; border-radius: 22px; background: var(--surface); border: 1px dashed var(--border-strong); }
 .mem-empty .me-ic { width: 60px; height: 60px; margin: 0 auto 12px; border-radius: 20px; background: var(--surface-2); display: grid; place-items: center; color: var(--text-3); }
@@ -1060,7 +1119,13 @@ html[data-theme="dark"] .toast { background: #2B323F; border: 1px solid #3A4250;
   .side-card .sc-mini span { font-size: calc(10.5px * var(--font-scale)); color: var(--text-3); font-weight: 600; }
   .side-photo-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-top: 11px; }
   .side-photo-strip img { aspect-ratio: 1; width: 100%; border-radius: 9px; object-fit: cover; }
-  .month-group { margin-top: 22px; }
+  /* v1.2.5 — PC(≥900px) 목록 월 헤더는 v1.2.4 모습 그대로(정적·투명·구분선 없음 · 문서 스크롤은 sticky 가 동작하지 않는 구조라
+     밀어올리기는 모바일 목록 탭(<900px · #listContainer 내부 스크롤) 전용). 월 사이 여백은 이전 섹션 ul.entry-list padding-bottom 으로(기존 22px 그대로) */
+  .month-group { padding-bottom: 0; }
+  .month-group:first-child { padding-top: 22px; }
+  .month-group > .entry-list { padding-bottom: 22px; }
+  .month-group:last-of-type > .entry-list { padding-bottom: 0; }
+  .month-head { position: static; padding: 0 2px 8px; background: transparent; box-shadow: none; }
   .month-head h2 { font-size: calc(18px * var(--font-scale)); }
   .entry-row { padding: 14px 16px 12px; border-radius: 20px; gap: 9px; }
   .entry-top { gap: 14px; }
@@ -1824,7 +1889,7 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
   }
-  body.is-list-view #listContainer .month-group:first-child { margin-top: 12px; }
+  body.is-list-view #listContainer .month-group:first-child { padding-top: 12px; }
   body.is-list-view #listContainer .list-endnote { margin-bottom: 24px; }
   /* v1.2.3 — 설정·백업 탭: ‘데이로그’ 헤더 + ‘설정 · 백업’ 제목(.backup-hero)까지 상단 고정,
      바로 아래 ‘화면’ 섹션부터 .backup-scroll 안에서만 내부 스크롤 */
@@ -1896,16 +1961,25 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
   body.is-cal-view .cal-nav { flex: none; }
   body.is-cal-view .cal-today-btn { white-space: nowrap; }
   body.is-cal-view .cal-sub { margin-top: 2px; }
-  body.is-cal-view .cal-wrap { flex: 0 0 auto; width: 100%; }
-  /* v1.2.4 — 상단 헤더(.topbar 56px) 삭제로 생긴 여유를 달력에 나눔: 칸 사이 간격 4→6px · 칸 비율 1/1→1/1.1
-     (요일줄과 날짜줄의 열 폭이 계속 일치하도록 둘 다 gap 6px · 6주 달력에서도 미리보기 카드가 스크롤 없이 다 보인다) */
-  body.is-cal-view .cal-weekdays { gap: 6px; padding-bottom: 5px; }
-  body.is-cal-view .cal-grid { gap: 6px; }
-  body.is-cal-view .cal-cell { aspect-ratio: 1 / 1.1; border-radius: 12px; }
-  body.is-cal-view .cal-legend { padding: 6px 0 2px; }
-  /* 하단 인라인 미리보기 — 남은 세로 공간을 꽉 채우고 내부만 스크롤 */
+  /* v1.2.5 — 캘린더 세로 배분 ‘역전’: 남은 공간은 달력 그리드가 모두 차지하고, 아래 미리보기(#dayPanel)는 내용 높이만큼만 딱 감싼다.
+     · 5주 달(예: 2026년 10월) + 1편: 카드 아래 큰 흰 여백 0px — 그 높이를 달력 날짜 칸들이 나눠 가져 확실히 커진다.
+     · 일기가 많아 내용이 길 때만 #dayPanel 이 max-height(36dvh) 안에서 내부 스크롤.
+     · 3패널 스와이프 트랙의 세 패널·그리드도 모두 같은 높이(height:100% · grid-auto-rows:1fr)라 옆 달이 잘리거나 어긋나지 않는다. */
+  body.is-cal-view .cal-wrap { flex: 1 1 auto; min-height: 0; width: 100%; display: flex; flex-direction: column; }
+  body.is-cal-view .cal-weekdays { flex: 0 0 auto; gap: 6px; padding-bottom: 5px; }
+  body.is-cal-view .cal-pager { flex: 1 1 auto; min-height: 0; height: auto !important; display: flex; flex-direction: column; }
+  body.is-cal-view .cal-track { flex: 1 1 auto; min-height: 0; height: 100%; align-items: stretch; }
+  body.is-cal-view .cal-panel { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+  body.is-cal-view .cal-grid { flex: 1 1 auto; min-height: 0; height: 100%; gap: 6px; grid-auto-rows: 1fr; align-content: stretch; }
+  body.is-cal-view .cal-cell { aspect-ratio: auto; min-height: 0; border-radius: 12px; }
+  /* v1.2.5 — 커진 날짜 칸에 맞춰 날짜 숫자·점도 한 단계 키워 여유롭게(칸 100%·130% 글자 모두 내부 넘침 0) */
+  body.is-cal-view .cal-cell .cal-daynum { left: 6px; top: 6px; min-width: 24px; height: 24px; padding: 0 5px; border-radius: 8px; font-size: calc(12.5px * var(--font-scale)); }
+  body.is-cal-view .cal-cell .cal-dot { bottom: 12px; }
+  body.is-cal-view .cal-legend { flex: 0 0 auto; padding: 6px 0 2px; }
+  /* 하단 인라인 미리보기 — 내용 높이만큼만(1편·비어 있는 날은 하단 빈 여백 0px) · 길 때만 내부 스크롤 */
   body.is-cal-view #dayPanel {
-    flex: 1 1 auto; min-height: 0;
+    flex: 0 0 auto;
+    max-height: 36vh; max-height: 36dvh;
     margin: 8px 0 4px;
     padding: 10px;
     overflow-y: auto; overflow-x: hidden;

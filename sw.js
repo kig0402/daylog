@@ -1,4 +1,11 @@
-/* 데이로그(DayLog) v1.2.4 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.2.5 — 오프라인 PWA 서비스워커
+ * v1.2.5: ① 목록 탭 년·월 헤더(.month-head) ‘밀어올리기’(sticky section header push · iOS 기본 / 하루투두 캘린더 목록뷰 방식)
+ *         — 월마다 <section class="month-group"> 으로 묶고 헤더를 position: sticky; top: 0; z-index: 5 로 #listContainer(내부 스크롤 상자) 상단에 고정,
+ *         월 사이 여백을 이전 섹션 ul.entry-list padding-bottom 으로 옮겨 다음 월 헤더가 이전 헤더를 빈틈 없이(0px) 위로 밀어 올린다.
+ *         헤더 배경은 var(--bg) 불투명(라이트·다크) — 지나가는 카드 글자·썸네일 비침 0.
+ *         ② 캘린더 세로 배분 역전(is-cal-view <900px) — 달력 그리드가 남은 공간을 차지(grid-auto-rows: 1fr · 날짜 칸·숫자 확대),
+ *         #dayPanel 은 내용 높이만큼만(max-height 36dvh 내부 스크롤) → 5주 달 카드 아래 흰 여백 제거.
+ *         ③ 추억 탭 사진 없는 글 히어로 카드(.is-text) — 연한 하늘색 그라데이션+진한 네이비 글자(다크는 딥 스카이), 사진 카드는 기존 그대로. (웹 전용 · android/ 무변경)
  * v1.2.4: ① 추억 탭 날짜 조작 줄(`< [M월 D일 오늘] > [📅 날짜 선택 ▾]`)을 항상 ‘한 줄’로 고정 — flex-wrap: nowrap · gap 6px,
  *         화살표 34px 정사각 · pill/필 패딩 슬림 · 날짜 바 글자는 --font-scale-datebar = min(--font-scale, 1.1) 로 최대 110%
  *         (360×780 뿐 아니라 130% 글자에서도 가장 긴 ‘12월 31일 오늘/목요일’ + ‘📅 날짜 선택 ▾’ 가 줄바꿈 0 · 가로 넘침 0)
@@ -40,15 +47,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.2.4";
+const CACHE = "daylog-v1.2.5";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.2.4",
+  "./styles.css?v=1.2.5",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.2.4",
-  "./app.js?v=1.2.4",
+  "./r2-client.js?v=1.2.5",
+  "./app.js?v=1.2.5",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

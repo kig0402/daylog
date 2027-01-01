@@ -61,7 +61,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.4";
+  var APP_VERSION = "1.2.5";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -2419,6 +2419,9 @@
     var groupsHtml = groups.map(function (g) {
       var gp = parts(g.ym + "-01");
       var photos = g.items.reduce(function (a, e) { return a + entryPhotoCount(e); }, 0);
+      /* v1.2.5 — 한 달 = <section class="month-group"> 하나(월 헤더 .month-head + 그 달 카드 목록 .entry-list).
+         CSS position: sticky 밀어올리기의 기준 상자라서 헤더와 카드가 반드시 같은 섹션 안에 있어야 한다.
+         같은 달이 ‘더 보기’ 페이지 경계에 걸쳐도 이 슬라이스를 다시 묶을 때 section 하나에 합쳐지고 헤더는 1개만 나온다. */
       return '<section class="month-group" data-month="' + g.ym + '">' +
         '<header class="month-head"><h2>' + fmtMonth(gp.y, gp.m) + '</h2><span class="m-count">' + g.items.length + "편" + (photos ? " · 사진 " + photos + "장" : "") + '</span><span class="m-line"></span></header>' +
         '<ul class="entry-list">' + g.items.map(entryRowHTML).join("") + "</ul></section>";
@@ -3087,7 +3090,9 @@
     var heroCards = mem.map(function (m, i) {
       var e = m.entries[0];
       var ph = entryPhotos(e);
-      var img = ph.length ? photoImgHtml(ph[0], { cls: "hero-img", alt: ph[0].alt, hi: true }) : '<div class="hero-img" style="background:linear-gradient(150deg,#4CC0FF,#1D9BF0 55%,#2B6FCB)"></div>';
+      /* v1.2.5 — 사진 없는 텍스트 추억 카드는 .is-text 로 구분(밝은 하늘색 배경 · 진한 네이비 글자).
+         사진 있는 카드는 기존처럼 사진 + 어두운 하단 그라데이션 오버레이 + 흰 글자 유지. */
+      var img = ph.length ? photoImgHtml(ph[0], { cls: "hero-img", alt: ph[0].alt, hi: true }) : '<div class="hero-img hero-img-plain" aria-hidden="true"></div>';
       if (ph.length && ph[0].isAiIllustration) img += '<span class="ai-badge ai-badge-hero">AI 삽화</span>';
       var count = entryPhotoCount(e);
       var meta = [];
@@ -3095,7 +3100,7 @@
       var hws = weatherSnapshot(e.weather);
       if (hws && (hws.label || hws.temp !== null)) meta.push('<span class="hero-wx" title="' + esc(weatherSourceLabel(hws.source)) + '">' + esc((hws.icon || "🌤️") + " " + weatherCompactText(hws)) + "</span>");
       meta.push("<span>" + esc(fmtTime(e.time)) + "</span>");
-      return '<button class="hero-card" type="button" data-hero-idx="' + i + '" data-entry="' + esc(e.id) + '" aria-label="' + m.year + "년 " + m.ago + '년 전 오늘 일기">' +
+      return '<button class="hero-card' + (ph.length ? "" : " is-text") + '" type="button" data-hero-idx="' + i + '" data-entry="' + esc(e.id) + '" aria-label="' + m.year + "년 " + m.ago + '년 전 오늘 일기">' +
         img +
         '<span class="hero-top"><span class="hero-year"><span class="hy-num">' + m.year + '</span><span class="hy-ago">' + icon("memories") + m.ago + '년 전 오늘</span></span>' +
         (count ? '<span class="hero-photos-chip">' + icon("image") + "사진 " + count + "장</span>" : "") +
