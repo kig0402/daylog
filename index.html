@@ -22,7 +22,7 @@
       if (isFinite(fs) && fs >= 80 && fs <= 130) document.documentElement.style.setProperty("--font-scale", (fs / 100).toFixed(2));
     } catch (e) {} })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=1.2.6" />
+  <link rel="stylesheet" href="styles.css?v=1.2.7" />
   <!-- Firebase compat SDK 10.14.1 — 하루투두(harutodo-bf5c7)와 같은 프로젝트·같은 버전(지연 로드, 오프라인에서는 실패해도 앱은 그대로 동작) -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" defer></script>
@@ -179,16 +179,16 @@
             </div>
             <span class="mem-years-badge" id="memYearsBadge"></span>
           </div>
-          <div class="mem-focus-row" id="memFocusRow" hidden>
-            <b class="mf-title" id="memFocusLabel"></b>
-            <button class="btn btn-soft btn-xs" type="button" id="memTodayBtn"><svg class="ic"><use href="#i-rotate"/></svg>오늘로 돌아가기</button>
-          </div>
           <div class="mem-datepicker">
-            <button id="memPrev" class="date-arrow" type="button" aria-label="어제"><svg class="ic"><use href="#i-chev-left"/></svg></button>
-            <button id="memDateLabel" class="date-label" type="button"></button>
-            <button id="memNext" class="date-arrow" type="button" aria-label="내일"><svg class="ic"><use href="#i-chev-right"/></svg></button>
-            <!-- v1.1.5 — 연도 무관 M월 D일 날짜 선택 팝업 -->
-            <button id="memPickerBtn" class="mem-pick-btn" type="button" aria-haspopup="dialog" aria-label="추억 볼 날짜 선택">📅 날짜 선택 <span class="mp-caret" aria-hidden="true">▾</span></button>
+            <div class="mem-nav-group">
+              <button id="memPrev" class="date-arrow" type="button" aria-label="어제"><svg class="ic"><use href="#i-chev-left"/></svg></button>
+              <button id="memDateLabel" class="date-label" type="button"></button>
+              <button id="memNext" class="date-arrow" type="button" aria-label="내일"><svg class="ic"><use href="#i-chev-right"/></svg></button>
+              <!-- v1.1.5 — 연도 무관 M월 D일 날짜 선택 팝업 (v1.2.7: 좁은 화면에선 ‘선택’으로 컴팩트) -->
+              <button id="memPickerBtn" class="mem-pick-btn" type="button" aria-haspopup="dialog" aria-label="추억 볼 날짜 선택">📅 <span class="mp-long">날짜 </span>선택 <span class="mp-caret" aria-hidden="true">▾</span></button>
+            </div>
+            <!-- v1.2.7 — 무작위로 아무 날의 과거 일기 보기 -->
+            <button id="memRandomBtn" class="mem-random-btn" type="button" aria-label="무작위 날짜의 추억 보기">🎲 <span class="rm-txt">랜덤</span></button>
           </div>
         </div>
         <div id="memContent"></div>
@@ -301,7 +301,7 @@
 
   <script src="sample-data.js"></script>
   <script src="samples/dayone-sample.js"></script>
-  <script src="r2-client.js?v=1.2.6"></script>
-  <script src="app.js?v=1.2.6"></script>
+  <script src="r2-client.js?v=1.2.7"></script>
+  <script src="app.js?v=1.2.7"></script>
 </body>
 </html>

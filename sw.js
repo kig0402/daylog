@@ -1,4 +1,15 @@
-/* 데이로그(DayLog) v1.2.6 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.2.7 — 오프라인 PWA 서비스워커
+ * v1.2.7: ① 캘린더 하단 미리보기 헤더(#dayPanel .dp-head, 모바일 <900px is-cal-view)를 항상 ‘한 줄’로 고정 —
+ *         날짜 · 편수 · 날씨 칩 · [+ 쓰기] 를 flex-wrap: nowrap + align-items: center 로 같은 수평선에 세우고,
+ *         날짜 글자 배율 상한 min(--font-scale, 1)·슬림 간격/패딩으로 360×780 · 130% 글자에서도 최장
+ *         "2026년 12월 31일 (목) · 1편 ☀️ -12° 맑음 + 쓰기" 가 잘림 없이 한 줄에 들어간다.
+ *         → 날씨 있는 날 ↔ 없는 날, 한 자리 일 ↔ 두 자리 일 전환 시 미리보기 헤더 38px 고정 · 달력 높이·폭 흔들림 0.00px.
+ *         ② 일기 상세 좌우 스와이프 — 비휴지통 전체 일기를 날짜+시각 오름차순으로 정렬해 오른쪽 스와이프=이전(과거)·왼쪽 스와이프=다음(최신) 일기로 슬라이드 전환
+ *         (첫 10px 방향 락 |dx|>|dy|*1.25 · 임계 64px/빠른 플릭 · 양 끝 고무줄+토스트 · 좌측 엣지<48px·가로 스크롤 사진 영역 양보 · scrollTop=0 리셋 · R2 사진 자동 로드 · 키보드 ←/→).
+ *         ③ 상세 쓸어내려 닫기·좌우 스와이프 취소(snap-back) 끊김 0 — rAF 스로틀 + transition 260ms translate3d(0,0,0) 복귀 후 transitionend 때만 정리(키프레임 sheetUp 재실행·DOM 재렌더·스크림 점프 0).
+ *         ④ 추억 탭 정리 — 오늘이 아닌 날의 중복 배너([📅 M월 D일의 추억 ↺ 오늘로 돌아가기]) 삭제 · 날짜 바 컨트롤 확대(높이 38px·화살표 38×38·글자/패딩 소폭 확대) ·
+ *         좌측 묶음(‹ 날짜 › 📅 선택) + 우측 [🎲 랜덤](실제 일기가 있는 M-D 중 무작위, 현재 날짜 제외 · 0/1개는 토스트) · 360×780·130% 최장 라벨도 한 줄.
+ *         ⑤ 일기 상세 하단 중복 [수정·삭제] 바 제거(상단 우측 ✏️/🗑️와 중복) — 본문이 하단 안전영역까지 스크롤. (웹 전용 · android/ 무변경)
  * v1.2.6: ① 캘린더 하단 미리보기(#dayPanel) 일기 카드 제목을 항상 1줄 말줄임(.dp-card-title nowrap+ellipsis) ·
  *         본문 요약은 2줄 고정 높이(빈 본문도 같은 높이) · .dp-card-body 최소 높이 82px(사진 유무 무관),
  *         카드·부모 flex 자식 min-width:0/width:100%/box-sizing:border-box — 제목이 1줄이든 2줄이든 달력(.cal-grid)·미리보기(#dayPanel) 폭·높이·날짜 칸 크기 변화 0.00px.
@@ -51,15 +62,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.2.6";
+const CACHE = "daylog-v1.2.7";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.2.6",
+  "./styles.css?v=1.2.7",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.2.6",
-  "./app.js?v=1.2.6",
+  "./r2-client.js?v=1.2.7",
+  "./app.js?v=1.2.7",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",
