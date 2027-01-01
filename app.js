@@ -1,5 +1,6 @@
 /* ============================================================
-   데이로그(DayLog) v1.2.9 — app.js
+   데이로그(DayLog) v1.2.10 — app.js
+   - v1.2.10 (asset — 웹 전용): 목록 탭 상단의 ‘과거의 오늘’ 추억 배너 삭제(별도 추억 탭 유지)
    - v1.2.9 (asset — 웹 전용):
        ① Day One .zip(JSON + photos/ 폴더) 사진 자동 가져오기 — File.slice() 로 EOCD·중앙 디렉터리만 읽어 인덱싱(ZIP64 지원),
           사진 1장씩 DecompressionStream('deflate-raw') 해제 → 400px/1600px WebP → Cloudflare R2 업로드 →
@@ -69,7 +70,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.9";
+  var APP_VERSION = "1.2.10";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -2584,33 +2585,8 @@
      1. 목록 뷰
      ============================================================ */
   function renderList() {
-    var mem = memoriesFor(today);
-    renderBanner(mem);
     renderTagChips();
     renderListContainer();
-  }
-  function renderBanner(mem) {
-    var el = $("#todayBanner");
-    var p = parts(today);
-    var photos = [];
-    mem.forEach(function (y) { y.entries.forEach(function (e) { entryPhotos(e).forEach(function (ph) { photos.push(ph); }); }); });
-    var oldest = mem.length ? mem[mem.length - 1].ago : 0;
-    var years = mem.map(function (y) { return y.year; }).join(" · ");
-    if (!mem.length) {
-      el.innerHTML = '<span class="tb-badge">' + icon("memories") + '</span><span class="tb-text"><span class="tb-kicker"><i></i>과거의 오늘 · ' + p.m + "월 " + p.d + '일</span><span class="tb-line"><b class="tb-title">오늘의 기록을 남겨보세요</b><span class="tb-sub"> · 내년 오늘, 이 글이 추억이 돼요</span></span></span><span class="tb-chev">' + icon("chev-right") + "</span>";
-      return;
-    }
-    var thumbs = photos.slice(0, 2).map(function (ph) { return photoImgHtml(ph, { alt: "" }); }).join("");
-    /* v1.2.3 — 글박스 슬림화: 한 줄에 ‘10년 전 오늘의 기록 · 9년의 기록’ (사진은 오른쪽 작은 썸네일로) */
-    var subTxt = mem.length + "년의 기록";
-    el.innerHTML =
-      '<span class="tb-badge">' + icon("memories") + "</span>" +
-      '<span class="tb-text">' +
-      '<span class="tb-kicker"><i></i>과거의 오늘 · ' + p.m + "월 " + p.d + "일</span>" +
-      '<span class="tb-line"><b class="tb-title">' + oldest + "년 전 오늘의 기록</b><span class=\"tb-sub\"> · " + esc(subTxt) + "</span></span>" +
-      "</span>" +
-      '<span class="tb-thumbs">' + thumbs + "</span>" +
-      '<span class="tb-chev">' + icon("chev-right") + "</span>";
   }
   function renderTagChips() {
     var wrap = $("#tagChips");
@@ -7213,11 +7189,6 @@
     $("#sideNewBtn").addEventListener("click", function () { openComposer({ mode: "new" }); });
     $("#fabNew").addEventListener("click", function () { openComposer({ mode: "new" }); });
 
-    // 목록 배너 → 추억 탭
-    $("#todayBanner").addEventListener("click", function () {
-      state.memDate = today; state.memYear = null;
-      setView("memories");
-    });
     // 검색
     $("#listSearch").addEventListener("input", function (e) {
       state.query = e.target.value;

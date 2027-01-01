@@ -1,4 +1,5 @@
-/* 데이로그(DayLog) v1.2.9 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.2.10 — 오프라인 PWA 서비스워커
+ * v1.2.10 (asset — 웹 전용): 목록 탭 상단 ‘과거의 오늘’ 추억 배너 삭제(별도 추억 탭 유지)
  * v1.2.9 (asset — 웹 전용): ① Day One .zip(JSON + photos/ 폴더) 사진 자동 가져오기 — 브라우저 내장 File.slice()+DecompressionStream('deflate-raw') 만으로
  *         EOCD·중앙 디렉터리만 먼저 읽어 인덱싱(ZIP64 지원) → 사진 1장씩 400px/1600px WebP → Cloudflare R2 업로드 → 기존 일기(uuid 일치·내용 100% 보존)에
  *         없는 사진만 연결(dayoneMd5 멱등) · 새 일기 생성 · 미리보기(새 일기/기존 일기(건너뜀)/연결할 사진/이미 연결된 사진/ZIP에 없는 사진) · 진행률 · 중단·이어받기 ·
@@ -75,15 +76,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.2.9";
+const CACHE = "daylog-v1.2.10";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.2.9",
+  "./styles.css?v=1.2.10",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.2.9",
-  "./app.js?v=1.2.9",
+  "./r2-client.js?v=1.2.10",
+  "./app.js?v=1.2.10",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",
