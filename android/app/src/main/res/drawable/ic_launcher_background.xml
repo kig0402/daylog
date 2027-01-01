@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 데이로그 아이콘 배경: 스카이 블루 대각선 그라디언트 (icon.svg의 bg와 같은 색) -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:startColor="#56C5FF"
+        android:centerColor="#1D9BF0"
+        android:endColor="#0E7FD6"
+        android:type="linear" />
+</shape>
