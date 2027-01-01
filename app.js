@@ -1,5 +1,6 @@
 /* ============================================================
-   데이로그(DayLog) v1.2.11 — app.js
+   데이로그(DayLog) v1.2.12 — app.js
+   - v1.2.12 (asset — 웹 전용): 일기 상세 사진(히어로·하단 갤러리) 터치 → 원본 비율 전체 화면 뷰어(1600px/R2 우선 · 좌우 이동 · 두 번 터치/핀치 확대)
    - v1.2.11 (asset — 웹 전용): AI 삽화 429 오류를 무료 등급(limit 0·유료 결제 필요)과 일시 한도(재시도 시간)로 구분해 안내
    - v1.2.10 (asset — 웹 전용): 목록 탭 상단의 ‘과거의 오늘’ 추억 배너 삭제(별도 추억 탭 유지)
    - v1.2.9 (asset — 웹 전용):
@@ -71,7 +72,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.11";
+  var APP_VERSION = "1.2.12";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -1830,9 +1831,9 @@
     document.documentElement.style.overflow = on ? "hidden" : "";
     document.body.style.overflow = on ? "hidden" : "";
   }
-  function anyOverlayOpen() { return !$("#detailRoot").hidden || !$("#composerRoot").hidden || !$("#aiRoot").hidden || !$("#trashRoot").hidden || !$("#confirmRoot").hidden || !$("#pdfRoot").hidden || !$("#calJumpRoot").hidden || !$("#memPickRoot").hidden; }
+  function anyOverlayOpen() { return !$("#photoViewerRoot").hidden || !$("#detailRoot").hidden || !$("#composerRoot").hidden || !$("#aiRoot").hidden || !$("#trashRoot").hidden || !$("#confirmRoot").hidden || !$("#pdfRoot").hidden || !$("#calJumpRoot").hidden || !$("#memPickRoot").hidden; }
   function closeAllSheets() {
-    $("#detailRoot").hidden = true; $("#composerRoot").hidden = true; $("#aiRoot").hidden = true; $("#trashRoot").hidden = true; $("#pdfRoot").hidden = true;
+    $("#photoViewerRoot").hidden = true; photoViewer.open = false; $("#detailRoot").hidden = true; $("#composerRoot").hidden = true; $("#aiRoot").hidden = true; $("#trashRoot").hidden = true; $("#pdfRoot").hidden = true;
     $("#calJumpRoot").hidden = true; $("#memPickRoot").hidden = true;
     aiIllus.reqSeq++; aiIllus.open = false; aiIllus.phase = "setup"; aiIllus.previewSrc = ""; aiIllus.attaching = false; aiIllus.ctx = null;
     if (aiIllus.abort) { try { aiIllus.abort.abort(); } catch (eAb) {} aiIllus.abort = null; }
@@ -1895,6 +1896,7 @@
     document.addEventListener("keydown", navGuardWake, true);
   }
   function closeTopOverlay() {
+    if (!$("#photoViewerRoot").hidden) { closePhotoViewer(); return true; }
     if (!$("#calJumpRoot").hidden) { closeCalJump(); return true; }
     if (!$("#memPickRoot").hidden) { closeMemPick(); return true; }
     if (!$("#confirmRoot").hidden) { closeConfirm(false); return true; }
@@ -2507,7 +2509,8 @@
     window.addEventListener("click", function (ev) {
       if (!swipeSuppressClick) return;
       var el = ev.target && ev.target.nodeType === 1 ? ev.target : null;
-      if (el && el.closest && el.closest("button, a[href], input, textarea, select, [role='button'], [data-no-swipe]")) {
+      /* v1.2.12 — 사진 뷰어 열기([data-photo-view])는 일기 스와이프 직후 합성 클릭으로 열리지 않게 예외에서 제외 */
+      if (el && el.closest && el.closest("button:not([data-photo-view]), a[href], input, textarea, select, [role='button']:not([data-photo-view]), [data-no-swipe]")) {
         swipeSuppressClick = false;
         if (swipeSuppressTimer) { clearTimeout(swipeSuppressTimer); swipeSuppressTimer = null; }
         return;
@@ -5325,7 +5328,7 @@
     if (ph.length) {
       /* v1.1.6 — 상세 히어로는 1600px fullSrc 우선. 로컬이 없고 r2Key만 있으면 R2에서 presignGet으로 불러온다. */
       var heroRemote = !ph[0].fullSrc && (!ph[0].src || (ph[0].remoteThumb && ph[0].r2Key)) && !!ph[0].r2Key;
-      hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + (heroRemote ? " is-r2" : "") + '">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt, decoding: "async" }) + (heroRemote ? r2NoteHtml() : "") + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
+      hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + (heroRemote ? " is-r2" : "") + '" data-photo-view="0" role="button" tabindex="0" aria-label="사진 원본 보기">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt, decoding: "async" }) + (heroRemote ? r2NoteHtml() : "") + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
     } else {
       hero = '<div class="detail-hero no-photo"></div>';
     }
@@ -5336,9 +5339,9 @@
     (e.tags || []).forEach(function (t) { metaChips += '<span class="chip chip-accent">#' + esc(t) + "</span>"; });
     var paras = String(e.body || "").split(/\n{2,}/).map(function (p) { return p.trim(); }).filter(Boolean);
     var bodyHtml = paras.length ? paras.map(function (p) { return "<p>" + esc(p).replace(/\n/g, "<br>") + "</p>"; }).join("") : '<p style="color:var(--text-3)">내용이 없어요.</p>';
-    var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x) {
+    var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x, gi) {
       var xRemote = !x.fullSrc && (!x.src || (x.remoteThumb && x.r2Key)) && !!x.r2Key;
-      return '<figure style="margin:0;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:var(--surface-2)">' + photoImgHtml(x, { hi: true, alt: x.alt, decoding: "async", style: "width:100%;height:100%;object-fit:cover" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<figcaption class="ai-badge ai-badge-gallery">AI 삽화</figcaption>' : "") + '</figure>';
+      return '<button type="button" data-photo-view="' + (gi + 1) + '" aria-label="사진 원본 보기">' + photoImgHtml(x, { hi: true, alt: x.alt, decoding: "async", style: "width:100%;height:100%;object-fit:cover" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<span class="ai-badge ai-badge-gallery">AI 삽화</span>' : "") + '</button>';
     }).join("") + "</div>" : "";
     var rawPhotos = e.photos || [];
     /* v1.1.6 — 사진마다 [고화질 저장] 버튼: R2 1600px(presignGet) → 로컬 fullSrc → src 순 폴백 */
@@ -5389,6 +5392,140 @@
       '<div class="detail-info-row"><span class="di-l">' + icon("key") + '기록 ID</span><span class="di-v mono">' + esc(idLabel) + "</span></div>" +
       "</div>" + revBox +
       "</div>";
+  }
+
+  /* ============================================================
+     v1.2.12 — 사진 원본(전체 화면) 뷰어
+     - 상세 히어로·하단 갤러리 사진을 터치하면 잘림 없이 원본 비율로 전체 화면 표시
+     - 고화질 우선: 로컬 fullSrc(1600px) → R2 1600px(presignGet) → src(400px) 폴백
+     - 좌우 스와이프/버튼으로 같은 일기의 다른 사진, 두 번 터치·핀치로 확대, 뒤로가기/ESC 로 닫기
+     ============================================================ */
+  var photoViewer = { open: false, entryId: null, idx: 0, photos: [], scale: 1, tx: 0, ty: 0, seq: 0, pointers: {}, pinchDist: 0, startX: 0, startY: 0, startTx: 0, startTy: 0, moved: false, lastTapAt: 0, lastTapX: 0, lastTapY: 0 };
+  function pvApplyTransform() {
+    var img = $("#photoViewerImg"); if (!img) return;
+    img.style.transform = "translate3d(" + photoViewer.tx + "px," + photoViewer.ty + "px,0) scale(" + photoViewer.scale + ")";
+  }
+  function pvResetTransform() { photoViewer.scale = 1; photoViewer.tx = 0; photoViewer.ty = 0; pvApplyTransform(); }
+  function pvNote(txt) {
+    var note = $("#photoViewerNote"); if (!note) return;
+    note.textContent = txt || ""; note.hidden = !txt;
+  }
+  function renderPhotoViewer() {
+    var ph = photoViewer.photos[photoViewer.idx];
+    var img = $("#photoViewerImg"); if (!ph || !img) return;
+    var seq = ++photoViewer.seq;
+    pvResetTransform();
+    $("#photoViewerCount").textContent = (photoViewer.idx + 1) + " / " + photoViewer.photos.length;
+    $("#photoViewerPrev").style.display = photoViewer.photos.length > 1 ? "" : "none";
+    $("#photoViewerNext").style.display = photoViewer.photos.length > 1 ? "" : "none";
+    img.alt = ph.alt || "사진";
+    var local = ph.fullSrc || ph.src || "";
+    if (local) { img.src = local; pvNote(""); }
+    else { img.src = R2_PLACEHOLDER_SRC; pvNote("고화질 사진 불러오는 중…"); }
+    /* 로컬 고화질이 없으면 R2 1600px 원본으로 교체(썸네일만 있을 때도) */
+    if (!ph.fullSrc && ph.r2Key) {
+      if (local) pvNote("고화질 사진 불러오는 중…");
+      loadR2PhotoUrl(ph.r2Key).then(function (url) {
+        if (!photoViewer.open || seq !== photoViewer.seq) return;
+        img.src = url; pvNote("");
+      }).catch(function () {
+        if (!photoViewer.open || seq !== photoViewer.seq) return;
+        pvNote(local ? "" : "고화질 사진을 불러오지 못했어요 · 연결·로그인 확인");
+        if (!local) img.src = R2_FAIL_PLACEHOLDER_SRC;
+      });
+    }
+  }
+  function openPhotoViewer(entry, idx) {
+    var photos = entry ? entryPhotos(entry) : [];
+    if (!photos.length) return;
+    photoViewer.open = true;
+    photoViewer.entryId = entry.id;
+    photoViewer.photos = photos;
+    photoViewer.idx = Math.max(0, Math.min(photos.length - 1, Number(idx) || 0));
+    photoViewer.pointers = {};
+    $("#photoViewerRoot").hidden = false;
+    renderPhotoViewer();
+  }
+  function closePhotoViewer() {
+    photoViewer.open = false; photoViewer.seq++; photoViewer.pointers = {};
+    var root = $("#photoViewerRoot"); if (root) root.hidden = true;
+    pvResetTransform(); pvNote("");
+  }
+  function photoViewerStep(dir) {
+    if (!photoViewer.open || photoViewer.photos.length < 2) return;
+    photoViewer.idx = (photoViewer.idx + dir + photoViewer.photos.length) % photoViewer.photos.length;
+    renderPhotoViewer();
+  }
+  function bindPhotoViewer() {
+    var root = $("#photoViewerRoot"), stage = $("#photoViewerStage");
+    if (!root || !stage) return;
+    $("#photoViewerClose").addEventListener("click", closePhotoViewer);
+    $("#photoViewerPrev").addEventListener("click", function () { photoViewerStep(-1); });
+    $("#photoViewerNext").addEventListener("click", function () { photoViewerStep(1); });
+    stage.addEventListener("pointerdown", function (ev) {
+      try { stage.setPointerCapture(ev.pointerId); } catch (e) {}
+      photoViewer.pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+      var pts = Object.keys(photoViewer.pointers);
+      if (pts.length === 1) {
+        photoViewer.startX = ev.clientX; photoViewer.startY = ev.clientY;
+        photoViewer.startTx = photoViewer.tx; photoViewer.startTy = photoViewer.ty;
+        photoViewer.moved = false;
+      } else if (pts.length === 2) {
+        var a = photoViewer.pointers[pts[0]], b = photoViewer.pointers[pts[1]];
+        photoViewer.pinchDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+        photoViewer.startScale = photoViewer.scale;
+        photoViewer.moved = true;
+      }
+    });
+    stage.addEventListener("pointermove", function (ev) {
+      var p = photoViewer.pointers[ev.pointerId]; if (!p) return;
+      p.x = ev.clientX; p.y = ev.clientY;
+      var pts = Object.keys(photoViewer.pointers);
+      if (pts.length === 2) {
+        var a = photoViewer.pointers[pts[0]], b = photoViewer.pointers[pts[1]];
+        var dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+        photoViewer.scale = Math.max(1, Math.min(4, (photoViewer.startScale || 1) * dist / (photoViewer.pinchDist || dist)));
+        if (photoViewer.scale <= 1.01) { photoViewer.scale = 1; photoViewer.tx = 0; photoViewer.ty = 0; }
+        pvApplyTransform();
+        return;
+      }
+      var dx = ev.clientX - photoViewer.startX, dy = ev.clientY - photoViewer.startY;
+      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) photoViewer.moved = true;
+      if (photoViewer.scale > 1) {
+        photoViewer.tx = photoViewer.startTx + dx;
+        photoViewer.ty = photoViewer.startTy + dy;
+        pvApplyTransform();
+      }
+    });
+    function pvPointerEnd(ev, cancelled) {
+      var wasPinch = Object.keys(photoViewer.pointers).length > 1;
+      delete photoViewer.pointers[ev.pointerId];
+      if (cancelled || wasPinch) return;
+      var dx = ev.clientX - photoViewer.startX, dy = ev.clientY - photoViewer.startY;
+      if (!photoViewer.moved) {
+        var now = Date.now();
+        if (now - photoViewer.lastTapAt < 320 && Math.hypot(ev.clientX - photoViewer.lastTapX, ev.clientY - photoViewer.lastTapY) < 40) {
+          /* 두 번 터치: 확대 ↔ 원래 크기 */
+          if (photoViewer.scale > 1) pvResetTransform();
+          else { photoViewer.scale = 2.2; pvApplyTransform(); }
+          photoViewer.lastTapAt = 0;
+        } else {
+          photoViewer.lastTapAt = now; photoViewer.lastTapX = ev.clientX; photoViewer.lastTapY = ev.clientY;
+        }
+        return;
+      }
+      if (photoViewer.scale > 1) return;
+      if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.3) photoViewerStep(dx < 0 ? 1 : -1);
+      else if (dy >= 80 && dy > Math.abs(dx) * 1.3) closePhotoViewer();
+    }
+    stage.addEventListener("pointerup", function (ev) { pvPointerEnd(ev, false); });
+    stage.addEventListener("pointercancel", function (ev) { pvPointerEnd(ev, true); });
+    stage.addEventListener("wheel", function (ev) {
+      ev.preventDefault();
+      photoViewer.scale = Math.max(1, Math.min(4, photoViewer.scale * (ev.deltaY < 0 ? 1.12 : 0.89)));
+      if (photoViewer.scale <= 1.01) { photoViewer.scale = 1; photoViewer.tx = 0; photoViewer.ty = 0; }
+      pvApplyTransform();
+    }, { passive: false });
   }
   function renderDetail(opts) {
     var deferR2 = !!(opts && opts.deferR2);
@@ -7479,8 +7616,17 @@
       reader.readAsText(f);
     });
 
+    bindPhotoViewer();
     // 상세 시트
     $("#detailRoot").addEventListener("click", function (ev) {
+      var pView = ev.target.closest("[data-photo-view]");
+      if (pView) {
+        var pvPanel = pView.closest(".detail-panel");
+        var pvEntryId = (pvPanel && pvPanel.getAttribute("data-entry-id")) || state.detailId;
+        var eView = state.entries.find(function (x) { return x.id === pvEntryId; });
+        if (eView) openPhotoViewer(eView, Number(pView.getAttribute("data-photo-view")));
+        return;
+      }
       if (ev.target.closest(".modal-backdrop") || ev.target.closest("#detailCloseBtn")) { closeDetail(); return; }
       var pSave = ev.target.closest("[data-photo-save]");
       if (pSave) {
@@ -7589,6 +7735,7 @@
     /* v1.2.7 — 상세가 열려 있을 때 키보드 ←/→ 로도 이전/다음 일기 이동(입력칸·다른 모달 위에서는 양보) */
     document.addEventListener("keydown", function (ev) {
       if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      if (!$("#photoViewerRoot").hidden) { ev.preventDefault(); photoViewerStep(ev.key === "ArrowLeft" ? -1 : 1); return; }
       var dr = $("#detailRoot");
       if (!dr || dr.hidden) return;
       if (!$("#confirmRoot").hidden || !$("#composerRoot").hidden || !$("#trashRoot").hidden || !$("#aiRoot").hidden || !$("#pdfRoot").hidden) return;
@@ -7600,6 +7747,7 @@
     // ESC
     document.addEventListener("keydown", function (ev) {
       if (ev.key !== "Escape") return;
+      if (!$("#photoViewerRoot").hidden) { closePhotoViewer(); return; }
       if (!$("#calJumpRoot").hidden) { closeCalJump(); return; }
       if (!$("#memPickRoot").hidden) { closeMemPick(); return; }
       if (!$("#confirmRoot").hidden) { closeConfirm(false); return; }

@@ -865,6 +865,7 @@ html[data-theme="dark"] .hero-card.is-text .hero-meta .hero-wx { background: rgb
 .dt-actions { display: flex; gap: 6px; }
 .detail-scroll { overflow-y: auto; flex: 1; overscroll-behavior: contain; }
 .detail-hero { position: relative; height: 264px; background: var(--surface-3); }
+.detail-hero[data-photo-view] { cursor: zoom-in; }
 .detail-hero img { width: 100%; height: 100%; object-fit: cover; }
 .detail-hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(8, 12, 20, .42) 0%, rgba(8, 12, 20, 0) 34%, rgba(8, 12, 20, 0) 70%, rgba(8, 12, 20, .28) 100%); pointer-events: none; }
 .detail-hero .hero-count { position: absolute; right: 14px; bottom: 12px; z-index: 2; height: 26px; padding: 0 9px; border-radius: 9px; background: rgba(8, 12, 20, .5); color: #fff; font-size: calc(11.5px * var(--font-scale)); font-weight: 700; display: inline-flex; align-items: center; gap: 4px; backdrop-filter: blur(8px); }
@@ -880,7 +881,7 @@ html[data-theme="dark"] .hero-card.is-text .hero-meta .hero-wx { background: rgb
 .detail-text { margin-top: 18px; font-size: calc(16px * var(--font-scale)); line-height: 1.82; color: var(--text); letter-spacing: -.012em; }
 .detail-text p + p { margin-top: 14px; }
 .detail-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-top: 20px; }
-.detail-gallery button { position: relative; aspect-ratio: 4 / 3; border-radius: 14px; overflow: hidden; display: block; background: var(--surface-2); }
+.detail-gallery button { position: relative; aspect-ratio: 4 / 3; border-radius: 14px; overflow: hidden; display: block; background: var(--surface-2); cursor: zoom-in; padding: 0; border: 0; width: 100%; }
 .detail-gallery img { width: 100%; height: 100%; object-fit: cover; }
 .detail-gallery button:first-child:nth-last-child(odd) { grid-column: span 2; aspect-ratio: 16 / 9; }
 .detail-photo-note { display: flex; align-items: center; gap: 7px; margin-top: 14px; padding: 11px 12px; border-radius: 13px; background: var(--surface-2); font-size: calc(12px * var(--font-scale)); color: var(--text-2); line-height: 1.5; }
@@ -1997,3 +1998,18 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
   /* 컴팩트 미리보기: 메타(시각·장소·태그)는 한 줄 말줄임 — "#" 중간 줄바꿈 방지 + 카드 높이 절약 */
   body.is-cal-view #dayPanel .dp-card-meta { display: block; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
+
+/* v1.2.12 — 일기 사진 원본(전체 화면) 뷰어: 잘림 없이 원본 비율 그대로, 두 번 터치·핀치 확대 */
+.photo-viewer-root { z-index: 140; align-items: stretch; padding: 0; background: #05070B; }
+.photo-viewer { position: relative; flex: 1; width: 100%; height: 100dvh; background: #05070B; color: #fff; overflow: hidden; }
+.pv-stage { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; }
+.pv-img { max-width: 100vw; max-height: 100dvh; width: auto; height: auto; object-fit: contain; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; will-change: transform; }
+.pv-topbar { position: absolute; left: 0; right: 0; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px; pointer-events: none; }
+.pv-count { font-size: 13px; font-weight: 700; color: rgba(255,255,255,.92); background: rgba(10,14,22,.5); border: 1px solid rgba(255,255,255,.16); border-radius: 999px; padding: 5px 11px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.pv-btn { pointer-events: auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: rgba(10,14,22,.52); color: #fff; border: 1px solid rgba(255,255,255,.18); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); cursor: pointer; }
+.pv-btn .ic { width: 19px; height: 19px; stroke-width: 2.1; }
+.pv-nav { position: absolute; top: 50%; z-index: 3; transform: translateY(-50%); }
+.pv-prev { left: 10px; }
+.pv-next { right: 10px; }
+.pv-note { position: absolute; left: 50%; bottom: calc(52px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 2; white-space: nowrap; font-size: 12px; font-weight: 650; color: rgba(255,255,255,.92); background: rgba(10,14,22,.55); border-radius: 999px; padding: 6px 12px; }
+.pv-hint { position: absolute; left: 0; right: 0; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 2; margin: 0; text-align: center; font-size: 11.5px; font-weight: 600; color: rgba(255,255,255,.62); pointer-events: none; }
