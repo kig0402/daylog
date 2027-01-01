@@ -12,6 +12,9 @@
           Firestore writeBatch(450건 단위) + 실패 재시도
        ④ Android APK BiometricPrompt JS 브리지(window.DayLogNative) + PWA WebAuthn/시안 폴백
        ⑤ Cloudflare R2 Presigned PUT/GET 클라이언트(r2-client.js) + Worker URL 설정(로컬 폴백 유지)
+   - v1.1.9 (asset — 웹 전용):
+       ① 지문(BiometricPrompt·WebAuthn) 잠금 해제 성공 시 토스트 제거 — 실패/취소 안내와 잠금 기능은 유지, 미리보기 안내 토스트만 유지
+       ② unlockSucceeded()에서 성공 토스트 호출을 제거해 조용히 잠금 해제(hideLock → maybeRunMonthlyBackup)
    - v1.1.1:
        ① 설정·백업 › 화면: 시스템 자동(기본)/라이트/다크 3단 테마 + 글자 크기 80~130% 게이지(--font-scale)
        ② 상단 헤더 테마 토글 제거 · 시스템 주간/야간 변경 시 실시간 자동 전환(DayLogNative.setSystemTheme)
@@ -5686,13 +5689,9 @@
     setTimeout(function () {
       hideLock();
       lock.busy = false;
-      var msg = lock.mode === "preview" ? "잠금 화면 미리보기였어요 · 지문 확인 시 이렇게 열려요" : "지문이 확인되어 잠금을 풀었어요";
-      if (lock.mode !== "preview") {
-        if (method === "native") msg = "BiometricPrompt 지문이 확인되어 잠금을 풀었어요";
-        else if (method === "webauthn") msg = "WebAuthn 지문이 확인되어 잠금을 풀었어요";
-      }
-      toast(msg, { icon: "fingerprint", type: "ok" });
-      if (lock.mode !== "preview") maybeRunMonthlyBackup();
+      /* v1.1.9 — 지문 잠금 해제 성공 시에는 토스트 없이 조용히 연다(실패·취소 안내만 유지 · 미리보기 안내만 유지) */
+      if (lock.mode === "preview") toast("잠금 화면 미리보기였어요 · 지문 확인 시 이렇게 열려요", { icon: "fingerprint", type: "ok" });
+      else maybeRunMonthlyBackup();
     }, 380);
   }
   function unlockFailed(err) {
