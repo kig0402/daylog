@@ -1720,3 +1720,24 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
 .tl-card-meta > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .entry-meta .meta-loc { overflow-wrap: anywhere; }
 .dp-card-title, .dp-card-excerpt, .tl-card-title, .tl-card-excerpt { max-width: 100%; overflow-wrap: anywhere; word-break: keep-all; }
+
+/* ============================================================
+   v1.2.0 — 작성/수정 모달 긴 글 · 키보드 커서 여유공간
+   - 키보드가 올라오면(#composerRoot.kb-open 상태) 모달을 키보드 위 가시 영역에 맞추고
+     .comp-scroll 하단 여백을 max(160px, 35vh)로 넓혀 커서를 화면 가운데~위쪽까지 올려 쓸 수 있게 함
+   - 입력 중 자동 높이 조절·스크롤 앵커링으로 scrollTop이 튀지 않도록 overflow-anchor: none
+   ============================================================ */
+.composer-sheet.kb-open { height: 100%; max-height: 100%; }
+.composer-sheet.kb-open .comp-scroll { padding-bottom: max(160px, 35vh); scroll-padding-bottom: 130px; }
+.comp-scroll, .composer-sheet textarea { overflow-anchor: none; }
+.comp-caret-mirror {
+  position: fixed !important; left: -10000px !important; top: 0 !important;
+  visibility: hidden !important; pointer-events: none !important; z-index: -1 !important;
+  margin: 0 !important; background: transparent !important; color: transparent !important;
+  overflow: hidden !important;
+}
+@media (min-width: 900px) {
+  .composer-sheet.kb-open { height: 88vh; max-height: 88vh; }
+  .composer-sheet.kb-open .comp-scroll { padding-bottom: 30px; scroll-padding-bottom: 0; }
+  .comp-caret-mirror { display: none !important; }
+}

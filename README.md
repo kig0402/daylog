@@ -3,7 +3,7 @@
 > Day One의 차분한 저널 감성을 바탕에 두고 **‘과거의 오늘’**·**사진이 꽉 찬 캘린더**·**기상청 날씨 스냅샷**·**3패널 스와이프 캘린더**·**전체 일기 PDF 내보내기**·**지문 잠금**·**Cloudflare R2 사진 보관**·**Day One JSON 이사 마법사**를 담은 정적 PWA입니다.
 > 빌드 도구 없이 정적 HTML/CSS/JS로 동작하며, 오프라인에서도 100% 열립니다.
 
-- **버전/상태**: **v1.1.1** (asset **v1.1.9**) — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130%·5% 단위 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)** + **실기기 터치 쓸어내려 닫기/엣지 스와이프 보강 · 잠금 화면 자동 지문인식 · 서비스워커 Network-First 자동 갱신** + **캘린더 날짜 테두리 잘림 수정 · 년월 터치 날짜 이동 팝업 · 캘린더 탭 재터치 오늘 복귀 · 추억 날짜(월·일) 선택 · Android 시스템 뒤로가기 통합 가드 · 캘린더 셀 날씨 제거 · 캘린더 좌우 스와이프 최적화(touch·rAF·transitionend·패널 재사용)** + **R2 1600px 본문용 업로드·완료/실패 토스트 · r2Key 사진 presignGet 자동 로드 · 사진 [고화질 저장]** + **휴지통 영구 삭제·모두 비우기·30일 만료 자동 정리 시 R2 사진도 Worker `/object/delete`로 함께 완전 삭제(공유 키 보존 · 휴지통 보관 중에는 삭제 안 함)** + **실제 R2 사용량 표시(Worker v1.3.0 `GET /stats` · 실제 버킷 파일 수·바이트·10GB 대비 % · 30초 캐시 · [새로고침] · 미로그인/오프라인/실패 정직 표기)** + **일기 상세 모달 긴 주소 가로 넘침 수정(주소 칩 자연 줄바꿈 · 가로 넘침 0px)** + **지문 잠금 해제 성공 토스트 제거(성공 시 조용히 열림 · 실패/취소 안내 유지)**
+- **버전/상태**: **v1.1.1** (asset **v1.2.0**) — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130%·5% 단위 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)** + **실기기 터치 쓸어내려 닫기/엣지 스와이프 보강 · 잠금 화면 자동 지문인식 · 서비스워커 Network-First 자동 갱신** + **캘린더 날짜 테두리 잘림 수정 · 년월 터치 날짜 이동 팝업 · 캘린더 탭 재터치 오늘 복귀 · 추억 날짜(월·일) 선택 · Android 시스템 뒤로가기 통합 가드 · 캘린더 셀 날씨 제거 · 캘린더 좌우 스와이프 최적화(touch·rAF·transitionend·패널 재사용)** + **R2 1600px 본문용 업로드·완료/실패 토스트 · r2Key 사진 presignGet 자동 로드 · 사진 [고화질 저장]** + **휴지통 영구 삭제·모두 비우기·30일 만료 자동 정리 시 R2 사진도 Worker `/object/delete`로 함께 완전 삭제(공유 키 보존 · 휴지통 보관 중에는 삭제 안 함)** + **실제 R2 사용량 표시(Worker v1.3.0 `GET /stats` · 실제 버킷 파일 수·바이트·10GB 대비 % · 30초 캐시 · [새로고침] · 미로그인/오프라인/실패 정직 표기)** + **일기 상세 모달 긴 주소 가로 넘침 수정(주소 칩 자연 줄바꿈 · 가로 넘침 0px)** + **지문 잠금 해제 성공 토스트 제거(성공 시 조용히 열림 · 실패/취소 안내 유지)** + **긴 글 작성 키보드 커서 여유공간(visualViewport 키보드 감지 · 모달을 키보드 위 가시 영역에 맞춤 · 하단 여백 max(160px,35vh) · 커서 키보드 상단 130px 안전 여백 · 손으로 올려 둔 위치 유지 · autoGrow scrollTop 복원)**
 - **공개 배포**: https://kig0402.github.io/daylog/ · 저장소: https://github.com/kig0402/daylog (GitHub Pages · `main` 루트 · HTTPS)
 - **실행**: `python3 -m http.server 8080` 후 `http://localhost:8080/` (또는 아무 정적 서버)
 - **v1.0.1 기능 100% 유지**: 기상청 날씨·일기별 스냅샷, 3패널 캘린더 스와이프, PDF 인쇄 미리보기(`window.print()` → PDF 저장), 휴지통 30일, 잠금 화면, Day One JSON 이사 마법사, JSON/ZIP/Markdown 내보내기
@@ -29,7 +29,7 @@ daylog/
 ├── assets/p01.jpg ~ p19.jpg    # 오프라인 포스트카드 사진 19장
 ├── icon.svg · icon-192.png · icon-512.png
 ├── manifest.webmanifest        # PWA 매니페스트
-├── sw.js                       # 서비스워커 (daylog-v1.1.9, 앱 셸 30개 캐시 · HTML/JS/CSS는 Network-First · 이미지만 Cache-First)
+├── sw.js                       # 서비스워커 (daylog-v1.2.0, 앱 셸 30개 캐시 · HTML/JS/CSS는 Network-First · 이미지만 Cache-First)
 ├── README.md                   # 이 문서
 └── tools/                      # 로컬 검증 전용 (.gitignore로 저장소 제외)
     ├── harness.mjs             # 로컬 서버 + Playwright 오프라인 컨텍스트 하네스
@@ -46,6 +46,7 @@ daylog/
     ├── verify-v117.mjs         # v1.1.7(asset) 29체크 (휴지통 이동/단건/비우기/30일 만료 R2 삭제·공유 키 보존·실패 토스트)
     ├── verify-v118.mjs         # v1.1.8(asset) 35체크 (실제 R2 사용량 /stats·30초 캐시·새로고침·실패 정직 표기 + 일기 상세 긴 주소 가로 넘침 0px)
     ├── verify-v119.mjs         # v1.1.9(asset) 17체크 (지문 잠금해제 성공 토스트 제거 — 네이티브·WebAuthn·폴백 성공 토스트 0 · 실패/취소 안내 유지 · 미리보기 안내 유지)
+    ├── verify-v120.mjs         # v1.2.0(asset) 24체크 (키보드 420px 시뮬레이션 — 모달 가시 영역 맞춤·하단 여백·긴 글 34줄 커서 100px+ 여유·수동 스크롤 유지·130%·adjustResize·닫힘 복귀·회귀)
     ├── test-worker.mjs         # Cloudflare Worker 단위 테스트 17체크 (v1.3.0 · SigV4 독립 대조 포함)
     ├── test-worker-stats.mjs   # Worker GET /stats 단위 테스트 20체크 (v1.3.0 · ListObjectsV2 페이지네이션·SigV4 독립 대조·읽기 전용)
     ├── test-worker-delete.mjs  # Worker POST /object/delete 단위 테스트 19체크 (401/403/400·서버-사이드 SigV4 DELETE 서명 대조·204/404/502)
@@ -117,6 +118,17 @@ daylog/
 - **R2 삭제는 Worker가 서버-사이드 SigV4 DELETE** — `r2-client.deleteObject({ idToken, key })` → `POST /object/delete`(Bearer Firebase ID 토큰). Worker가 본인 uid 폴더 키인지 검사한 뒤 `DELETE https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com/<bucket>/<key>`를 `x-amz-content-sha256`(빈 본문 해시)·`x-amz-date`·`Authorization: AWS4-HMAC-SHA256`으로 서명해 보냅니다. **브라우저에 R2 키가 전혀 노출되지 않고, R2 버킷 CORS에 DELETE를 추가할 필요도 없습니다.** R2 `204`/`404`(이미 없음) → `200 { ok:true, key, deleted }`, 그 외 → `502 r2-delete-failed`.
 - **토스트**: 삭제된 R2 사진이 있으면 `"R2 사진 N장도 함께 완전 삭제했어요"`(cloud/ok), 일부·전체 실패 시 `"R2 사진 M장은 삭제하지 못했어요 · 연결/로그인을 확인해 주세요"`(info/warn). R2 미설정·미로그인은 조용히 건너뛰고 로컬/Firestore 삭제는 정상 진행합니다(사진은 R2에 남아 유실 없음).
 - **Worker v1.2.0**: `POST /object/delete` 추가 — 기존 `/presign/*`와 동일하게 Origin 검사(허용 밖 403)·RS256 ID 토큰 검증(무토큰 401)·`ALLOWED_UIDS` 검사·키 형식(`^daylog/<uid>/photos/[A-Za-z0-9._-]{1,160}$`)·`..` 차단·uid 소유권 검사(타 uid 403 `key-uid-mismatch`). `/health`의 `version`이 `1.2.0`. 기존 `/health`·`/presign/put`·`/presign/get` 동작·바인딩은 그대로입니다.
+
+## 1.13 v1.2.0 (asset) 핵심 — 긴 글 작성 키보드 커서 여유공간
+
+- **웹 전용 수정** (`android/`·`.github/`·`cloudflare-worker/`·실제 Firebase 데이터 무변경 — APK 재설치 불필요). 에셋 쿼리 `?v=1.2.0`, SW 캐시 `daylog-v1.2.0`.
+- **원인**: 키보드가 올라와도 작성 모달(`.composer-sheet`, 95dvh)이 키보드 뒤까지 뻗어 있어, 브라우저가 커서를 스크롤 컨테이너 하단(키보드 상단)에 딱 붙여 스크롤했습니다. 또 `input`마다 textarea 높이를 `auto`로 줄였다가 다시 키우는 autoGrow 과정에서 `scrollTop`이 바닥으로 강제 클램프돼, 사용자가 손으로 올려 둔 위치도 다음 입력 때마다 다시 내려왔습니다.
+- **visualViewport 키보드 감지**: `visualViewport.height/offsetTop` 변화(`resize`·`scroll`)와 `window resize`·`orientationchange`를 감지해 키보드 높이를 계산합니다. `adjustResize` WebView처럼 `window.innerHeight`가 함께 줄어드는 환경에서도 기준 높이를 잃지 않도록, 작성 모달을 열 때의 기준 높이를 유지합니다(회전 시에만 입력 중이 아닐 때 재설정).
+- **키보드 위 가시 영역에 모달 맞춤(`.kb-open`)**: 키보드가 열리면 `#composerRoot`를 `top: offsetTop; height: visualViewport.height`로 맞추고 `.composer-sheet.kb-open { height: 100% }`로 시트 하단을 정확히 키보드 상단에 붙입니다. 이때 `.comp-scroll` 하단 여백을 **`max(160px, 35vh)`**(390×844·키보드 420px 기준 295px)로 넓히고 `scroll-padding-bottom: 130px`, `overflow-anchor: none`을 적용해 원하는 만큼 화면 가운데~위쪽까지 올려 쓸 수 있습니다.
+- **커서 안전 여백 130px**: 숨은 미러 `div(#compCaretMirror)`에 textarea의 실제 폰트·줄 높이·`letter-spacing`·패딩·폭·`pre-wrap` 줄바꿈을 복사해 커서 위치를 측정합니다(130% 글자 크기에서도 정확). `input`·`selectionchange`(디바운스) 때 커서 바닥이 가시 영역 하단에서 **130px 안쪽으로 내려간 경우에만** 그 부족분만큼 부드럽게(`behavior: "smooth"`) 위로 스크롤합니다. 이미 여유가 있으면 스크롤하지 않아 **손으로 올려 둔 위치를 절대 아래로 끌어내리지 않습니다.**
+- **autoGrow 튕김 차단**: `compAutoGrowBody()`가 높이를 줄이기 전 `scrollTop`을 기억해 다시 키운 뒤 복원합니다. 긴 글을 수정 모드로 열 때도 본문이 전체 높이로 먼저 펼쳐집니다.
+- **키보드 닫힘 복귀**: 인라인 `top/height`·`.kb-open`·`--comp-kb-h`를 제거해 기존 95dvh 시트와 30px 하단 패딩으로 깔끔하게 돌아옵니다(작성 내용·스크롤 상태 유지).
+- **검증**(`tools/verify-v120.mjs` · 오프라인 Playwright 390×844 · `visualViewport` 키보드 420px 시뮬레이션): **24 / 24 PASS** — 정적 S1~S6 · K1/K1b 키보드 감지·가시 영역 맞춤·여백 295.4px · K2/K2b 34줄 연속 입력 중 최소 커서 여유 **120.2px**(키보드 상단 기준) · K3 손으로 올린 뒤 2줄 추가에도 `scrollTop` 변화 0 · K4 닫힘 복원 · K5 바깥 터치 0ms 자동 저장 · K6/K6b 130% 30줄 최소 여유 **115.8px** · K7 130% 수동 스크롤 유지 · K8~K10 adjustResize(innerHeight 동시 축소) 환경 · R1~R3 임시저장·날씨 배지·AI 삽화 버튼·수정 모드 긴 글 · pageerror 0 · 가로 넘침 0px. 회귀: `verify-v119` 기능 15/15(버전 문자열 2건만 변경), `verify-v114` 기능 PASS(버전·제거된 토스트 기대 5건 제외), `verify-v113` 기능 PASS(버전 문자열 2건 제외), `offline-sw` PASS. 미리보기 `downloads/daylog-v120-composer-keyboard-fix.png`.
 
 ## 1.12 v1.1.9 (asset) 핵심 — 지문 잠금해제 성공 토스트 제거
 
