@@ -1,4 +1,9 @@
-/* 데이로그(DayLog) v1.2.1 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.2.2 — 오프라인 PWA 서비스워커
+ * v1.2.2: ① 모바일 캘린더 한 페이지 고정(100dvh) — 년월·요일·달력·범례는 상단 고정, 하단 인라인 미리보기(#dayPanel)가
+ *         남은 세로 공간을 꽉 채우고 일기가 2편 이상일 때만 미리보기 내부만 스크롤(외부 세로 스크롤 0px · 달력 위치 고정)
+ *         ② 6주 달력도 360×780 · 390×844 에서 날짜 셀 터치 영역 40px 이상 유지 + 세로 여백 압축 · 1편 미리보기는 스크롤 없이 한눈에
+ *         ③ 캘린더 뷰 + FAB 숨김(미리보기 헤더의 [+ 쓰기]가 작성 입구) → 미리보기 카드 글자 가림 0px (웹 전용 · android/ 무변경)
+ * v1.2.1: ① 키보드 여백 황금 비율 — 작성/수정 모달 커서 여유 130px→48px · 하단 여백 max(160px,35vh)→48px ·
  * v1.2.1: ① 키보드 여백 황금 비율 — 작성/수정 모달 커서 여유 130px→48px · 하단 여백 max(160px,35vh)→48px ·
  *         scroll-padding-bottom 130px→48px (앞 문단이 시원하게 보이고 위치 칸이 키보드 바로 위에 걸리는 높이)
  *         ② 지문 두 번 인식 수정 — 지문 창 진행 중·해제 직후 1.5초 쿨다운의 hidden/visible 무시 ·
@@ -24,15 +29,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.2.1";
+const CACHE = "daylog-v1.2.2";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.2.1",
+  "./styles.css?v=1.2.2",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.2.1",
-  "./app.js?v=1.2.1",
+  "./r2-client.js?v=1.2.2",
+  "./app.js?v=1.2.2",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

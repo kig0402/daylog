@@ -1747,3 +1747,62 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
 .list-side { margin-top: 14px; }
 .side-card { padding: 16px; }
 @media (min-width: 900px) { .list-side { margin-top: 28px; } }
+
+/* ============================================================
+   v1.2.2 — 모바일 캘린더 한 페이지 고정(100dvh) · 미리보기 내부 스크롤 · FAB 가림 0
+   - <900px: 캘린더 뷰가 화면 높이에 딱 맞는다(외부 세로 스크롤 0px).
+     년월·이동·요일·달력 그리드·범례는 상단에 고정(flex-shrink:0)하고
+     남은 세로 공간은 하단 인라인 미리보기(#dayPanel)가 꽉 채운다 —
+     일기가 2편 이상일 때만 미리보기 안에서만 스크롤(달력은 절대 움직이지 않는다).
+   - 6주 달력도 360×780 · 390×844 에서 날짜 셀 터치 영역 ≥ 40px 를 유지하며
+     과한 세로 여백(셀 높이·gap·범례 margin)을 압축.
+   - 캘린더 뷰에서는 미리보기 헤더의 [+ 쓰기]가 작성 입구이므로 + FAB 를 숨겨
+     카드 글자를 절대 가리지 않는다(JS setView 에서 fab-off — PC 는 원래 fab 없음).
+   - PC(≥900px) 2열 레이아웃은 기존 그대로.
+   ============================================================ */
+@media (max-width: 899px) {
+  /* 캘린더 탭이 활성일 때만 문서를 화면 높이에 고정(목록·추억·설정의 스크롤/하단 여백은 유지) */
+  body.is-cal-view { height: 100vh; height: 100dvh; overflow: hidden; }
+  body.is-cal-view .main {
+    height: calc(100vh - 56px);
+    height: calc(100dvh - 56px);
+    padding: 0 16px calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    overflow: hidden;
+  }
+  body.is-cal-view #view-calendar.active {
+    display: flex; flex-direction: column;
+    height: 100%; min-height: 0; overflow: hidden;
+    padding-top: 2px;
+    animation: none;
+  }
+  /* 상단 고정 — 달력은 스크롤해도 움직이지 않는다 */
+  body.is-cal-view .cal-head { flex: 0 0 auto; padding: 2px 2px 8px; align-items: center; }
+  body.is-cal-view .cal-head-text { min-width: 0; flex: 1 1 auto; }
+  body.is-cal-view .cal-nav { flex: none; }
+  body.is-cal-view .cal-today-btn { white-space: nowrap; }
+  body.is-cal-view .cal-sub { margin-top: 2px; }
+  body.is-cal-view .cal-wrap { flex: 0 0 auto; width: 100%; }
+  body.is-cal-view .cal-weekdays { gap: 4px; padding-bottom: 4px; }
+  body.is-cal-view .cal-grid { gap: 4px; }
+  body.is-cal-view .cal-cell { aspect-ratio: 1 / 1; border-radius: 11px; }
+  body.is-cal-view .cal-legend { padding: 6px 0 2px; }
+  /* 하단 인라인 미리보기 — 남은 세로 공간을 꽉 채우고 내부만 스크롤 */
+  body.is-cal-view #dayPanel {
+    flex: 1 1 auto; min-height: 0;
+    margin: 8px 0 4px;
+    padding: 10px;
+    overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  body.is-cal-view #dayPanel .dp-head { touch-action: pan-y; padding: 0 2px 8px; gap: 8px; }
+  body.is-cal-view #dayPanel .dp-wx { height: 22px; padding: 0 7px; font-size: calc(11px * var(--font-scale)); }
+  body.is-cal-view #dayPanel .dp-quickadd { height: 30px; padding: 0 10px; }
+  body.is-cal-view #dayPanel .dp-list { gap: 8px; }
+  body.is-cal-view #dayPanel .dp-card { padding: 9px; gap: 10px; }
+  body.is-cal-view #dayPanel .dp-card > img { width: 82px; height: 82px; border-radius: 11px; }
+  body.is-cal-view #dayPanel .dp-card-title { line-height: 1.35; }
+  body.is-cal-view #dayPanel .dp-card-excerpt { -webkit-line-clamp: 2; line-height: 1.45; margin-top: 2px; }
+  /* 컴팩트 미리보기: 메타(시각·장소·태그)는 한 줄 말줄임 — "#" 중간 줄바꿈 방지 + 카드 높이 절약 */
+  body.is-cal-view #dayPanel .dp-card-meta { display: block; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}

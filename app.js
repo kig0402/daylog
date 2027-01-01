@@ -61,7 +61,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.1";
+  var APP_VERSION = "1.2.2";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -2260,7 +2260,10 @@
     state.view = name;
     $$(".view").forEach(function (v) { v.classList.toggle("active", v.dataset.view === name); });
     $$("[data-tab]").forEach(function (b) { b.classList.toggle("active", b.getAttribute("data-tab") === name); });
-    var fab = $("#fabNew"); if (fab) fab.classList.toggle("fab-off", name === "backup");
+    /* v1.2.2 — 모바일 캘린더 한 페이지 고정: body.is-cal-view 일 때만 문서를 100dvh 에 잠근다 */
+    if (document.body) document.body.classList.toggle("is-cal-view", name === "calendar");
+    /* v1.2.2 — 캘린더 뷰는 미리보기 헤더의 [+ 쓰기]가 작성 입구 → + FAB 를 숨겨 카드 글자를 가리지 않는다 */
+    var fab = $("#fabNew"); if (fab) fab.classList.toggle("fab-off", name === "backup" || name === "calendar");
     renderView(name);
     window.scrollTo(0, 0);
   }
@@ -2418,7 +2421,7 @@
   /* 3패널 스와이프 트랙: harutodo/styles.css .cal-pager·.cal-track·.cal-panel(300% · translate3d(-33.333333%,0,0)) 구조를 그대로 참고 */
   var CAL_ANIM_MS = 240;
   var calAnim = { busy: false, timer: null, pendingDir: 0, lastFinishReason: "", slides: 0 };
-  var calSwipe = { active: false, dragging: false, source: null, pointerId: null, touchId: null, startX: 0, startY: 0, lastX: 0, lastT: 0, startT: 0, lastMoveT: 0, dx: 0, vx: 0, width: 0, axis: null, suppressClick: false };
+  var calSwipe = { active: false, dragging: false, source: null, pointerId: null, touchId: null, startX: 0, startY: 0, lastX: 0, lastT: 0, startT: 0, lastMoveT: 0, dx: 0, vx: 0, width: 0, axis: null, hDir: 0, suppressClick: false };
   var calRafId = 0, calPendingTransform = null;
   /* v1.1.5 — 드래그 중 layout 리플로우 없이 rAF로 translate3d만 프레임당 1회 갱신 */
   function calScheduleTransform(tf) {
@@ -2499,12 +2502,33 @@
     }
     return html;
   }
+  /* v1.2.2 — 페이저 높이를 실제로 보이는 달 그리드 높이에 맞춘다(5주 달력 아래 빈 줄 제거).
+     스와이프·슬라이드 중에는 지금 달과 움직이는 옆 달 중 큰 높이를 써서 옆 달이 잘리지 않게 한다. */
+  function calPagerSyncHeight(grids) {
+    var pager = $("#calPager"); if (!pager) return;
+    var h = 0;
+    for (var i = 0; i < grids.length; i++) {
+      var g = grids[i]; if (!g) continue;
+      /* 소수점까지 반영(offsetHeight 반올림으로 0.3px 잘림 방지) */
+      var gh = g.getBoundingClientRect ? g.getBoundingClientRect().height : 0;
+      if (!(gh > 0)) gh = g.offsetHeight || 0;
+      if (gh > h) h = gh;
+    }
+    if (h > 0) pager.style.height = (Math.ceil(h * 100) / 100) + "px";
+  }
+  function calPagerSyncSettled() { calPagerSyncHeight([$("#calGrid")]); }
+  function calPagerSyncSlide(dir) {
+    var cur = $("#calGrid");
+    var other = dir > 0 ? $("#calGridNext") : dir < 0 ? $("#calGridPrev") : null;
+    calPagerSyncHeight(other ? [cur, other] : [cur]);
+  }
   function resetCalTrack() {
     calCancelRaf();
     var track = $("#calTrack"); if (!track) return;
     track.classList.remove("cal-animating", "cal-dragging");
     track.style.transition = "none";
     track.style.transform = "translate3d(-33.333333%,0,0)";
+    calPagerSyncSettled();
   }
   function cancelCalAnim() {
     if (calAnim.timer) { clearTimeout(calAnim.timer); calAnim.timer = null; }
@@ -2627,6 +2651,7 @@
     }
     if (calAnim.busy) return;
     calCancelRaf();
+    calPagerSyncSlide(dir); // v1.2.2 — 슬라이드 중 옆 달이 잘리지 않을 높이 확보
     if (!dir) {
       if (calSwipe.dragging) return;
       track.classList.remove("cal-dragging");
@@ -2661,7 +2686,7 @@
       calSwipe.touchId = source === "touch" ? id : null;
       calSwipe.startX = x; calSwipe.startY = y; calSwipe.lastX = x;
       calSwipe.startT = calSwipe.lastT = calSwipe.lastMoveT = nowMs();
-      calSwipe.dx = 0; calSwipe.vx = 0;
+      calSwipe.dx = 0; calSwipe.vx = 0; calSwipe.hDir = 0;
       calSwipe.width = pager.clientWidth || 360;
     }
     function moveSwipe(x, y, ev) {
@@ -2689,6 +2714,9 @@
       if (clamped > lim) clamped = lim + (clamped - lim) * 0.22;
       if (clamped < -lim) clamped = -lim + (clamped + lim) * 0.22;
       calSwipe.dx = clamped;
+      /* v1.2.2 — 끌고 있는 방향의 옆 달이 잘리지 않도록 페이저 높이를 맞춘다 */
+      var hDir = clamped < 0 ? 1 : -1;
+      if (hDir !== calSwipe.hDir) { calSwipe.hDir = hDir; calPagerSyncSlide(hDir); }
       calScheduleTransform("translate3d(" + (-calSwipe.width + clamped).toFixed(2) + "px,0,0)");
     }
     function endSwipe(cancelled) {
@@ -2767,6 +2795,10 @@
       openDayPanel(cell.getAttribute("data-date"));
     }, true);
     window.addEventListener("blur", function () { if (calSwipe.active) endSwipe(true); });
+    /* v1.2.2 — 회전·리사이즈 후 페이저 높이를 새 그리드 높이에 다시 맞춘다 */
+    var calOnResize = function () { if (state.view === "calendar") calPagerSyncSettled(); };
+    window.addEventListener("resize", calOnResize);
+    window.addEventListener("orientationchange", function () { setTimeout(calOnResize, 150); });
   }
   /* v1.2.1 — 모바일도 팝업 바텀시트 대신 캘린더(·범례) 아래 빈 공간의 인라인 미리보기로 전환.
      날짜 셀 탭 → 선택만 바꾸고 미리보기 카드만 다시 그린다(그리드 3패널 재렌더 0 → 스와이프 버벅임 0). */
@@ -2781,13 +2813,18 @@
     state.dayPanelOpen = false; // 오버레이(모달) 아님 — 뒤로가기 가드/스와이프 닫기 대상 아님
     syncCalendarSelection();
     renderDayPanel();
-    /* 미리보기가 화면 아래로 벗어나면 부드럽게 끌어올려 보여준다 */
+    /* v1.2.2 — 모바일 한 페이지 고정: 미리보기는 항상 화면 안(내부 스크롤)이므로 바깥 스크롤을 건드리지 않는다.
+       PC(≥900px)에서만 미리보기가 화면 아래로 벗어날 때 부드럽게 끌어올린다. */
     var panel = $("#dayPanel");
     if (panel) {
       try {
-        var r = panel.getBoundingClientRect();
-        var vh = window.innerHeight || document.documentElement.clientHeight || 0;
-        if (r.bottom > vh - 78) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        if (window.matchMedia && window.matchMedia("(min-width: 900px)").matches) {
+          var r = panel.getBoundingClientRect();
+          var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+          if (r.bottom > vh - 78) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        } else {
+          panel.scrollTop = 0;
+        }
       } catch (e) {}
     }
   }
@@ -2848,6 +2885,8 @@
     var inner = $("#dayPanelInner");
     if (inner) { inner.innerHTML = html; hydrateR2Photos(inner); }
     showInlineDayPanel();
+    /* v1.2.2 — 날짜·달이 바뀌면 미리보기 내부 스크롤을 맨 위로 */
+    var panel = $("#dayPanel"); if (panel) panel.scrollTop = 0;
   }
 
   /* ============================================================
