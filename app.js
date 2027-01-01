@@ -859,7 +859,9 @@
     if (!em || !pw) { toast("이메일과 비밀번호를 입력해 주세요", { type: "warn", icon: "info" }); return; }
     cloud.status = "signing-in"; cloud.error = ""; refreshAccountUI();
     cloud.auth.signInWithEmailAndPassword(em, pw).then(function () {
-      cloud.status = "syncing"; refreshAccountUI();
+      // 실제 Firebase SDK는 로그인 성공 시 onAuthStateChanged가 먼저 호출된다.
+      // 상태 전환은 onCloudSignedIn/onCloudSignedOut에서만 관리한다(경쟁 조건 방지).
+      refreshAccountUI();
     }).catch(function (e) {
       cloud.status = "signed-out"; cloud.error = firebaseErrorMsg(e); refreshAccountUI();
       toast(cloud.error, { type: "warn", icon: "info" });
@@ -872,7 +874,7 @@
     if (!em || String(pw || "").length < 6) { toast("이메일과 6자 이상의 비밀번호를 입력해 주세요", { type: "warn", icon: "info" }); return; }
     cloud.status = "signing-in"; cloud.error = ""; refreshAccountUI();
     cloud.auth.createUserWithEmailAndPassword(em, pw).then(function () {
-      cloud.status = "syncing"; refreshAccountUI();
+      refreshAccountUI();
     }).catch(function (e) {
       cloud.status = "signed-out"; cloud.error = firebaseErrorMsg(e); refreshAccountUI();
       toast(cloud.error, { type: "warn", icon: "info" });
@@ -885,7 +887,7 @@
     if (!provider) { toast("Google 로그인을 준비하지 못했어요 · 이메일·비밀번호로 로그인해 주세요", { type: "warn", icon: "info" }); return; }
     cloud.status = "signing-in"; cloud.error = ""; refreshAccountUI();
     cloud.auth.signInWithPopup(provider).then(function () {
-      cloud.status = "syncing"; refreshAccountUI();
+      refreshAccountUI();
     }).catch(function (e) {
       cloud.status = "signed-out"; cloud.error = firebaseErrorMsg(e); refreshAccountUI();
       toast(cloud.error, { type: "warn", icon: "info" });
