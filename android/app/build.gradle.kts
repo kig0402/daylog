@@ -11,8 +11,23 @@ android {
         applicationId = "com.daylog.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        versionCode = 2
         versionName = "1.1.0"
+    }
+
+    // 고정(릴리스) 서명 키 — GitHub Actions Secrets가 환경변수로 주입한다.
+    // DAYLOG_KEYSTORE_PATH, DAYLOG_KEYSTORE_PASSWORD, DAYLOG_KEY_ALIAS, DAYLOG_KEY_PASSWORD
+    val releaseKeystorePath: String? = System.getenv("DAYLOG_KEYSTORE_PATH")
+    signingConfigs {
+        if (!releaseKeystorePath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storeType = "JKS"
+                storePassword = System.getenv("DAYLOG_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("DAYLOG_KEY_ALIAS")
+                keyPassword = System.getenv("DAYLOG_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -25,6 +40,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (!releaseKeystorePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
