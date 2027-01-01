@@ -994,8 +994,9 @@ class MainActivity : AppCompatActivity() {
                     finishPdfRender(cacheFile, null, error)
                 }
             })
-        } catch (e: Exception) {
-            finishPdfRender(cacheFile, null, "error:" + (e.message ?: "unknown"))
+        } catch (e: Throwable) {
+            // IllegalAccessError 등 Error 포함 — 앱이 죽지 않고 실패 콜백으로 넘긴다
+            finishPdfRender(cacheFile, null, "error:" + (e.message ?: e.javaClass.simpleName))
         }
     }
 

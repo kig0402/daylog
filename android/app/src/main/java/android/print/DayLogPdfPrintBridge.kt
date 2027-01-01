@@ -69,7 +69,7 @@ object DayLogPdfPrintBridge {
                                     }
                                 }
                             )
-                        } catch (e: Exception) {
+                        } catch (e: Throwable) {
                             try { pfd?.close() } catch (_: Exception) {}
                             listener.onFailed("write-error:" + (e.message ?: "unknown"))
                         }
@@ -85,7 +85,7 @@ object DayLogPdfPrintBridge {
                 },
                 null
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             listener.onFailed("error:" + (e.message ?: "unknown"))
         }
     }

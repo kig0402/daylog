@@ -1540,7 +1540,7 @@
         cleanupPdfPreviewForNative();
         nativeBackupRun = null;
         clearNativeBackupWatchdog();
-        toast("JSON은 저장했어요 · PDF 백업은 만들지 못했어요", { icon: "info", type: "warn", duration: 7000 });
+        toast("JSON은 저장했어요 · PDF 백업은 만들지 못했어요", { icon: "info", type: "warn", duration: 9000, actionLabel: "PDF 미리보기", onAction: function () { openPdfPreview(); } });
       }
     });
     return true;
@@ -1572,7 +1572,7 @@
         toast("이번 달 자동 백업 완료 (JSON + PDF, " + NATIVE_BACKUP_DIR + " 덮어쓰기)", { icon: "cloud", type: "ok", duration: 9000 });
       }
     } else if (jsonOk && !ok) {
-      toast("JSON은 저장했어요 · PDF 백업은 만들지 못했어요", { icon: "info", type: "warn", duration: 7000 });
+      toast("JSON은 저장했어요 · PDF 백업은 만들지 못했어요", { icon: "info", type: "warn", duration: 9000, actionLabel: "PDF 미리보기", onAction: function () { openPdfPreview(); } });
     } else {
       toast("백업을 저장하지 못했어요 · 저장 공간을 확인해 주세요", { icon: "info", type: "warn", duration: 7000 });
     }
