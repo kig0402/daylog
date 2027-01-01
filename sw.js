@@ -1,4 +1,8 @@
-/* 데이로그(DayLog) v1.2.5 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.2.6 — 오프라인 PWA 서비스워커
+ * v1.2.6: ① 캘린더 하단 미리보기(#dayPanel) 일기 카드 제목을 항상 1줄 말줄임(.dp-card-title nowrap+ellipsis) ·
+ *         본문 요약은 2줄 고정 높이(빈 본문도 같은 높이) · .dp-card-body 최소 높이 82px(사진 유무 무관),
+ *         카드·부모 flex 자식 min-width:0/width:100%/box-sizing:border-box — 제목이 1줄이든 2줄이든 달력(.cal-grid)·미리보기(#dayPanel) 폭·높이·날짜 칸 크기 변화 0.00px.
+ *         ② 날씨 중복 표기 수정 — weatherSnapshot() 에서 temp:16, label:"", text:"16°" 같은 저장 날씨가 "16° 16°" 로 두 번 출력되지 않고 "16°" 한 번만. (웹 전용 · android/ 무변경)
  * v1.2.5: ① 목록 탭 년·월 헤더(.month-head) ‘밀어올리기’(sticky section header push · iOS 기본 / 하루투두 캘린더 목록뷰 방식)
  *         — 월마다 <section class="month-group"> 으로 묶고 헤더를 position: sticky; top: 0; z-index: 5 로 #listContainer(내부 스크롤 상자) 상단에 고정,
  *         월 사이 여백을 이전 섹션 ul.entry-list padding-bottom 으로 옮겨 다음 월 헤더가 이전 헤더를 빈틈 없이(0px) 위로 밀어 올린다.
@@ -47,15 +51,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.2.5";
+const CACHE = "daylog-v1.2.6";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.2.5",
+  "./styles.css?v=1.2.6",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.2.5",
-  "./app.js?v=1.2.5",
+  "./r2-client.js?v=1.2.6",
+  "./app.js?v=1.2.6",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

@@ -61,7 +61,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.5";
+  var APP_VERSION = "1.2.6";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -378,7 +378,8 @@
       else if (!label) label = parsed.label;
     } else if (!label && text) {
       var parsed2 = parseWeatherText(text);
-      label = parsed2.label || text;
+      /* v1.2.6 — text 가 온도만("16°")인 저장 날씨에서 label 이 "16°" 가 되어 "16° 16°" 로 중복 표기되던 버그 수정 */
+      label = parsed2.label || (parsed2.temp !== null ? "" : text);
     }
     if (!text) text = ((temp !== null ? temp + "° " : "") + label).trim();
     if (!icon && !text && temp === null) return null;
@@ -2902,7 +2903,8 @@
         var tagTxt = (e.tags || []).slice(0, 3).map(function (t) { return "#" + t; }).join(" ");
         return '<button class="dp-card' + (ph.length && ph[0].isAiIllustration ? " is-ai" : "") + '" type="button" data-entry="' + esc(e.id) + '">' + thumb + (ph.length && ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-dp">AI 삽화</span>' : "") +
           '<span class="dp-card-body"><span class="dp-card-title">' + esc(e.title || "(제목 없음)") + "</span>" +
-          (ex ? '<span class="dp-card-excerpt">' + esc(ex) + "</span>" : "") +
+          /* v1.2.6 — 본문이 없는 일기도 요약 칸을 같은 높이로 유지(캘린더 미리보기 카드 높이 고정 · PC 는 .is-empty { display:none }) */
+          '<span class="dp-card-excerpt' + (ex ? "" : " is-empty") + '"' + (ex ? "" : ' aria-hidden="true"') + ">" + esc(ex) + "</span>" +
           '<span class="dp-card-meta">' + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + (tagTxt ? " · " + esc(tagTxt) : "") + "</span></span></button>";
       }).join("") + "</div>";
     } else {
