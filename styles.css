@@ -662,12 +662,13 @@ html[data-theme="dark"] .hero-card.is-text .hero-meta .hero-wx { background: rgb
 .reel-item .reel-more { position: absolute; right: 6px; top: 6px; height: 20px; min-width: 20px; padding: 0 5px; border-radius: 6px; background: rgba(255, 255, 255, .9); color: #1B2430; font-size: calc(10.5px * var(--font-scale)); font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
 
 /* ---------- 8. 설정 · 백업 ---------- */
-.backup-hero { display: flex; align-items: center; gap: 12px; padding: 4px 2px 12px; }
+/* v1.2.13 — 상단 설명 문구 삭제: 제목 한 줄을 아이콘·버전 배지와 세로 가운데로 맞춘다 */
+.backup-hero { display: flex; align-items: center; gap: 12px; padding: 6px 2px 12px; }
 .bh-mark { width: 46px; height: 46px; border-radius: 15px; background: linear-gradient(150deg, #4CC0FF, #1D9BF0); display: grid; place-items: center; color: #fff; box-shadow: 0 8px 18px rgba(29, 155, 240, .32); flex: none; }
 .bh-mark .ic { width: 24px; height: 24px; stroke-width: 2; }
-.bh-text h2 { font-size: calc(21px * var(--font-scale)); font-weight: 800; letter-spacing: -.03em; line-height: 1.2; }
-.bh-text p { font-size: calc(12.5px * var(--font-scale)); color: var(--text-3); margin-top: 2px; }
-.bh-ver { margin-left: auto; font-size: calc(11px * var(--font-scale)); font-weight: 700; color: var(--text-3); background: var(--surface-2); padding: 5px 9px; border-radius: 8px; }
+.bh-text { min-width: 0; }
+.bh-text h2 { font-size: calc(23px * var(--font-scale)); font-weight: 800; letter-spacing: -.03em; line-height: 1.15; white-space: nowrap; }
+.bh-ver { margin-left: auto; white-space: nowrap; flex: none; font-size: calc(11px * var(--font-scale)); font-weight: 700; color: var(--text-3); background: var(--surface-2); padding: 5px 9px; border-radius: 8px; }
 
 .bcard { padding: 16px; margin-top: 10px; }
 .bcard-head { display: flex; align-items: center; gap: 10px; }
@@ -1894,7 +1895,7 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
     animation: none;
   }
   body.is-backup-view #backupContent { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-  body.is-backup-view .backup-hero { flex: 0 0 auto; padding: 2px 16px 10px; border-bottom: 1px solid var(--border); }
+  body.is-backup-view .backup-hero { flex: 0 0 auto; padding: 6px 16px 12px; border-bottom: 1px solid var(--border); }
   body.is-backup-view .backup-scroll {
     flex: 1 1 auto; min-height: 0;
     overflow-y: auto; overflow-x: hidden;

@@ -1,5 +1,6 @@
 /* ============================================================
-   데이로그(DayLog) v1.2.12 — app.js
+   데이로그(DayLog) v1.2.13 — app.js
+   - v1.2.13 (asset — 웹 전용): 설정·백업 상단 설명 문구 삭제, 제목·아이콘·버전 배지 세로 가운데 밸런스 조정
    - v1.2.12 (asset — 웹 전용): 일기 상세 사진(히어로·하단 갤러리) 터치 → 원본 비율 전체 화면 뷰어(1600px/R2 우선 · 좌우 이동 · 두 번 터치/핀치 확대)
    - v1.2.11 (asset — 웹 전용): AI 삽화 429 오류를 무료 등급(limit 0·유료 결제 필요)과 일시 한도(재시도 시간)로 구분해 안내
    - v1.2.10 (asset — 웹 전용): 목록 탭 상단의 ‘과거의 오늘’ 추억 배너 삭제(별도 추억 탭 유지)
@@ -72,7 +73,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.12";
+  var APP_VERSION = "1.2.13";
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -3930,7 +3931,7 @@
     /* v1.2.3 — 모바일 설정·백업 탭: ‘설정 · 백업’ 제목(.backup-hero)은 상단 고정, 그 아래 ‘화면’ 섹션부터
        .backup-scroll 안에서만 내부 스크롤한다(PC ≥900px 는 일반 블록이라 그대로 페이지 스크롤). */
     cont.innerHTML =
-      '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2><p>계정 · 잠금 · 백업 · 저장소 한곳에서</p></div><span class="bh-ver">v' + APP_VERSION + " · " + (isRealScope() ? "실제 일기장" : "샘플 모드") + '</span></div>' +
+      '<div class="backup-hero"><div class="bh-mark"><svg class="ic"><use href="#i-book"/></svg></div><div class="bh-text"><h2>설정 · 백업</h2></div><span class="bh-ver">v' + APP_VERSION + " · " + (isRealScope() ? "실제 일기장" : "샘플 모드") + '</span></div>' +
       '<div class="backup-scroll" id="backupScroll"><div class="backup-layout"><div class="backup-col">' + screenCard + accountCard + lockCard + backupCard + importCard + exportCard + weatherCard + aiCard + "</div>" +
       '<div class="backup-col">' + r2Card + safetyCard + footer + "</div></div></div>";
 
