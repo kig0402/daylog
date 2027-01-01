@@ -17,6 +17,10 @@
        ② 상단 헤더 테마 토글 제거 · 시스템 주간/야간 변경 시 실시간 자동 전환(DayLogNative.setSystemTheme)
        ③ 매월 1일 자동 백업(매달 첫 실행 시 daylog-latest-backup.json 1회 · 같은 달 중복 방지 · 빈 일기장 가드)
        ④ 글자 밀림(섹션 제목 낱글자 줄바꿈) 근본 수정 — section-title 세로 스택 · R2 카드 대형 글자 대응
+   - v1.1.7 (asset — 웹 전용):
+       ① 휴지통 영구 삭제(단건) · 모두 비우기 · 30일 만료 자동 정리 시 그 일기의 R2 사진도 Worker POST /object/delete로 완전 삭제
+       ② 살아 있는 일기(state.entries)나 남은 휴지통 항목이 같은 r2Key를 참조 중이면 보존 · 휴지통 이동(소프트 삭제)에서는 R2 삭제 안 함
+       ③ R2 삭제 결과 토스트 — "R2 사진 N장도 함께 완전 삭제했어요"(ok) / 실패 시 "R2 사진 M장은 삭제하지 못했어요 · 연결/로그인을 확인해 주세요"(warn)
    - v1.1.6 (asset — 웹 전용):
        ① R2 업로드 원본을 400px 썸네일(src) 대신 1600px 본문용 WebP(fullSrc)로 전송 · 완료/실패 토스트
        ② 상세 히어로·갤러리는 1600px fullSrc 우선, 목록·캘린더·추억 썸네일은 400px src 유지
@@ -1035,6 +1039,7 @@
       return persistNow().then(function () {
         cloud.lastPullAt = Date.now();
         refreshAccountUI();
+        autoPurgeExpiredTrash(); // v1.1.7 — 다른 기기에서 넘어온 30일 지난 휴지통 항목도 즉시 영구 삭제(R2 포함)
         return { ok: true, added: added, updated: updated, remoteCount: remoteCount, localNewer: localNewer, conflictSnaps: conflictSnaps };
       });
     }).catch(function (e) {
@@ -3595,6 +3600,90 @@
     });
   }
 
+  /* ---------- v1.1.7: 휴지통 영구 삭제 시 R2 사진 함께 완전 삭제 ----------
+     - 휴지통 이동(소프트 삭제)·30일 보관 중에는 절대 호출하지 않는다.
+     - 영구 삭제(단건)·휴지통 비우기·30일 만료 자동 정리에서만, 삭제되는 일기 photos의 r2Key 중
+       아직 살아 있는 일기(state.entries)나 남아 있는 휴지통(state.trash)이 참조하지 않는 키만 지운다.
+     - R2 Worker 설정 + 로그인(실제 내 일기장 scope)일 때만 동작하고, 아니면 조용히 건너뛴다. */
+  function collectR2KeysFrom(entries) {
+    var seen = {}, out = [];
+    (entries || []).forEach(function (e) {
+      if (!e || !e.photos) return;
+      (e.photos || []).forEach(function (p) {
+        if (!p || typeof p !== "object") return;
+        var k = String(p.r2Key || "");
+        if (!k || seen[k]) return;
+        seen[k] = true; out.push(k);
+      });
+    });
+    return out;
+  }
+  /* 삭제 대상 일기들의 r2Key 중 state.entries / state.trash(남은 항목)가 아직 참조하지 않는 키만 골라낸다.
+     반드시 state에서 항목을 들어낸 뒤에 호출한다. */
+  function collectExclusiveR2Keys(removedEntries) {
+    var candidates = collectR2KeysFrom(removedEntries);
+    if (!candidates.length) return [];
+    var live = {};
+    collectR2KeysFrom(state.entries).forEach(function (k) { live[k] = true; });
+    state.trash.forEach(function (t) { collectR2KeysFrom([t.entry]).forEach(function (k) { live[k] = true; }); });
+    return candidates.filter(function (k) { return !live[k]; });
+  }
+  /* keys를 순서대로 R2에서 삭제하고 결과 토스트를 띄운다. R2 미설정·미로그인은 조용히 건너뛴다. */
+  function deleteR2PhotosForKeys(keys) {
+    var r2 = window.DayLogR2;
+    var list = [];
+    (keys || []).forEach(function (k) { if (k && list.indexOf(k) < 0) list.push(k); });
+    if (!list.length) return Promise.resolve({ ok: true, attempted: 0, deleted: 0, failed: 0, skipped: true });
+    if (!r2 || typeof r2.deleteObject !== "function" || !r2.isConfigured() || !cloud.user || state.scope !== cloudRealScope() || !r2PhotoAvailable()) {
+      return Promise.resolve({ ok: true, attempted: 0, deleted: 0, failed: 0, skipped: true });
+    }
+    return r2IdToken().then(function (idToken) {
+      if (!idToken) return { ok: false, attempted: 0, deleted: 0, failed: 0, skipped: true };
+      var deleted = 0, failed = 0;
+      var chain = Promise.resolve();
+      list.forEach(function (key) {
+        chain = chain.then(function () {
+          if (!r2.validKey(key)) { failed++; return null; }
+          return r2.deleteObject({ idToken: idToken, key: key }).then(function (res) {
+            if (res && res.ok) deleted++; else failed++;
+          }, function () { failed++; });
+        });
+      });
+      return chain.then(function () {
+        if (deleted > 0) toast("R2 사진 " + deleted + "장도 함께 완전 삭제했어요", { icon: "cloud", type: "ok" });
+        if (failed > 0) toast("R2 사진 " + failed + "장은 삭제하지 못했어요 · 연결/로그인을 확인해 주세요", { icon: "info", type: "warn" });
+        return { ok: failed === 0, attempted: list.length, deleted: deleted, failed: failed };
+      });
+    }).catch(function () {
+      toast("R2 사진 " + list.length + "장은 삭제하지 못했어요 · 연결/로그인을 확인해 주세요", { icon: "info", type: "warn" });
+      return { ok: false, attempted: list.length, deleted: 0, failed: list.length };
+    });
+  }
+  function deleteR2PhotosForRemovedEntries(removedEntries) {
+    return deleteR2PhotosForKeys(collectExclusiveR2Keys(removedEntries));
+  }
+  /* 30일 보관 기간(purgeAt)이 지난 휴지통 항목을 자동으로 영구 삭제한다(로컬+Firestore+R2).
+     기간이 남은 항목은 절대 건드리지 않는다. */
+  function autoPurgeExpiredTrash() {
+    var nowMs = Date.now();
+    var expired = [], keep = [];
+    state.trash.forEach(function (t) {
+      var at = Date.parse(String((t && t.purgeAt) || ""));
+      if (isFinite(at) && at > 0 && at <= nowMs) expired.push(t); else keep.push(t);
+    });
+    if (!expired.length) return 0;
+    var removed = [];
+    expired.forEach(function (t) {
+      if (t.entry) { removed.push(t.entry); cloudQueueDelete(t.entry.id); }
+    });
+    state.trash = keep;
+    persistAll();
+    renderTrashIfOpen(); renderAll();
+    toast("보관 기간(30일)이 지난 일기 " + expired.length + "편을 영구 삭제했어요", { icon: "trash" });
+    deleteR2PhotosForRemovedEntries(removed);
+    return expired.length;
+  }
+
   /* ---------- v1.1.6: 사진 [고화질 저장] ----------
      우선순위: r2Key → R2 1600px(presignGet 서명 GET URL → Blob) → 로컬 fullSrc(1600px) → src(400px).
      기존 triggerDownload(blob URL + a[download])를 그대로 써서 Android WebView 브리지·PWA 모두 같은 경로로 받는다. */
@@ -5063,6 +5152,7 @@
      7. 휴지통 시트
      ============================================================ */
   function openTrash() {
+    autoPurgeExpiredTrash(); // v1.1.7 — 30일 지난 항목은 열기 전에 조용히 영구 삭제(로컬+Firestore+R2)
     navGuardPush();
     renderTrash();
     $("#trashRoot").hidden = false;
@@ -5930,17 +6020,23 @@
         confirmDialog({ title: "영구 삭제할까요?", body: "이 일기는 이제 되돌릴 수 없어요.", confirmText: "영구 삭제", danger: true, icon: "trash" }).then(function (ok) {
           if (!ok) return;
           var target = state.trash.find(function (t) { return t.id === tid; });
+          var removed = (target && target.entry) ? [target.entry] : [];
           if (target && target.entry) cloudQueueDelete(target.entry.id);
           state.trash = state.trash.filter(function (t) { return t.id !== tid; });
           persistAll(); renderTrash(); renderAll(); toast("영구 삭제했어요", { icon: "trash" });
+          /* v1.1.7 — 이 일기의 R2 사진도 함께 완전 삭제(다른 일기·남은 휴지통이 쓰는 키는 보존) */
+          deleteR2PhotosForRemovedEntries(removed);
         });
         return;
       }
       if (ev.target.closest("#trashEmptyBtn")) {
         confirmDialog({ title: "휴지통을 모두 비울까요?", body: "보관 중인 일기 " + state.trash.length + "편이 영구 삭제돼요. 되돌릴 수 없어요.", confirmText: "모두 비우기", danger: true, icon: "trash" }).then(function (ok) {
           if (!ok) return;
-          state.trash.forEach(function (t) { if (t.entry) cloudQueueDelete(t.entry.id); });
+          var removed = [];
+          state.trash.forEach(function (t) { if (t.entry) { removed.push(t.entry); cloudQueueDelete(t.entry.id); } });
           state.trash = []; persistAll(); renderTrash(); renderAll(); toast("휴지통을 비웠어요", { icon: "trash" });
+          /* v1.1.7 — 버린 일기들의 R2 사진도 함께 완전 삭제(살아 있는 일기가 공유 중인 키는 보존) */
+          deleteR2PhotosForRemovedEntries(removed);
         });
       }
     });
@@ -6002,6 +6098,7 @@
       applyFontScale();
       bindStatic();
       renderAll();
+      autoPurgeExpiredTrash(); // v1.1.7 — 보관 기간(30일)이 지난 휴지통 항목이 있으면 시작 시 정리
       if (state.prefs.lock.biometric) {
         // 앱 실행 시 지문 잠금
         showLock({ preview: false });
@@ -6084,7 +6181,9 @@
     cloud: cloud,
     storage: { flushNow: persistNow, switchScope: switchScope, loadScope: idbLoadScope },
     cloudApi: { push: cloudPush, pull: pullFromCloud, syncNow: manualCloudSync, bulkUpload: cloudBulkUpload, pendingDeletes: cloudPendingDeletes, queueDelete: cloudQueueDelete, writeMeta: writeCloudMeta },
-    r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload },
+    r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload, deletePhotos: deleteR2PhotosForKeys },
+    // v1.1.7 진단 훅 — 휴지통 영구 삭제 R2 자동 삭제
+    trashApi: { autoPurge: autoPurgeExpiredTrash, collectKeys: collectR2KeysFrom, exclusiveKeys: collectExclusiveR2Keys, deleteR2: deleteR2PhotosForKeys, deleteR2ForRemoved: deleteR2PhotosForRemovedEntries },
     biometric: { nativeAvailable: nativeBiometricAvailable, requestNative: requestNativeBiometric, webAuthnPlatformAvailable: webAuthnPlatformAvailable },
     lockApi: { state: lock, showLock: showLock, hideLock: hideLock, attemptUnlock: attemptUnlock, scheduleAuto: scheduleAutoBiometric },
     importApi: { merge: mergeImported, parse: parseDayOnePayload },

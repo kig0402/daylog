@@ -1,5 +1,5 @@
 /* ============================================================
-   데이로그(DayLog) v1.1.0 — Cloudflare Worker (R2 presigned URL 발급)
+   데이로그(DayLog) v1.2.0 — Cloudflare Worker (R2 presigned URL 발급 · 영구 삭제)
    ----------------------------------------------------------------------------
    흐름:
      1) 앱이 하루투두/데이로그 Firebase 계정으로 로그인해 받은 ID 토큰(JWT)을
@@ -15,6 +15,11 @@
      GET  /health           → { ok:true, service, version, ttl }
      POST /presign/put      → body { key, contentType }   (로그인 필요)
      POST /presign/get      → body { key }                 (로그인 필요)
+     POST /object/delete    → body { key }                 (로그인 필요 · v1.2.0)
+         휴지통에서 영구 삭제한 일기의 사진을 Worker가 서버-사이드 S3 SigV4 DELETE로
+         R2에서 완전히 지운다. 브라우저에 R2 키가 노출되지 않고, R2 버킷 CORS에
+         DELETE를 추가할 필요도 없다. 본인 uid 폴더 키만 허용한다.
+         R2 204/404(이미 없음) → 200 { ok:true, key, deleted: status===204 }, 그 외 → 502
      OPTIONS *              → CORS preflight
 
    필요한 환경변수/시크릿(wrangler.toml + wrangler secret):
@@ -28,7 +33,7 @@
      ALLOWED_UIDS          = ""      (비우면 모든 로그인 사용자 허용 · 특정 uid만 허용하려면 쉼표 구분)
    ============================================================ */
 
-const WORKER_VERSION = "1.1.0";
+const WORKER_VERSION = "1.2.0";
 const JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const MAX_TTL = 300; // 5분 (요청 값이 더 커도 300초로 제한)
 const KEY_RE = /^daylog\/([A-Za-z0-9_-]{1,128})\/photos\/([A-Za-z0-9._-]{1,160})$/;
@@ -152,7 +157,7 @@ function authErr(msg) {
 function uriEncode(s) {
   return encodeURIComponent(String(s)).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 }
-async function presignR2(env, { method, key, expires, nowMs }) {
+function r2Config(env) {
   const accountId = env.R2_ACCOUNT_ID;
   const bucket = env.R2_BUCKET;
   const accessKeyId = env.R2_ACCESS_KEY_ID;
@@ -163,6 +168,10 @@ async function presignR2(env, { method, key, expires, nowMs }) {
     throw e;
   }
   const host = env.R2_ENDPOINT ? String(env.R2_ENDPOINT).replace(/^https?:\/\//, "").replace(/\/+$/, "") : accountId + ".r2.cloudflarestorage.com";
+  return { bucket, accessKeyId, secret, host };
+}
+async function presignR2(env, { method, key, expires, nowMs }) {
+  const { bucket, accessKeyId, secret, host } = r2Config(env);
   const region = "auto";
   const service = "s3";
   const d = new Date(nowMs);
@@ -188,6 +197,37 @@ async function presignR2(env, { method, key, expires, nowMs }) {
   const signature = bufToHex(await hmac(kSigning, stringToSign));
   const url = "https://" + host + canonicalUri + "?" + canonicalQuery + "&X-Amz-Signature=" + signature;
   return { url, host, canonicalUri, expiresAt: new Date(nowMs + expires * 1000).toISOString() };
+}
+
+/* ---------- v1.2.0: R2 객체 삭제 (서버-사이드 S3 SigV4 DELETE) ----------
+   Worker가 자기 시크릿으로 R2 S3 API에 DELETE를 보낸다. 브라우저에는 R2 키가
+   전혀 내려가지 않고, R2 버킷 CORS에 DELETE 메서드를 추가할 필요도 없다.
+   R2 S3 DELETE는 멱등이라 이미 없는 객체도 204를 돌려준다(일부 404도 허용). */
+async function deleteR2Object(env, { key, nowMs }) {
+  const { bucket, accessKeyId, secret, host } = r2Config(env);
+  const region = "auto";
+  const service = "s3";
+  const d = new Date(nowMs);
+  const amzDate = d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z"); // YYYYMMDDTHHMMSSZ
+  const dateStamp = amzDate.slice(0, 8);
+  const credentialScope = dateStamp + "/" + region + "/" + service + "/aws4_request";
+  const canonicalUri = "/" + uriEncode(bucket) + "/" + key.split("/").map(uriEncode).join("/");
+  const payloadHash = await sha256Hex(""); // DELETE 본문 없음(빈 본문 해시)
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+  const canonicalHeaders = "host:" + host + "\n" + "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + amzDate + "\n";
+  const canonicalRequest = ["DELETE", canonicalUri, "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, await sha256Hex(canonicalRequest)].join("\n");
+  const kDate = await hmac(new TextEncoder().encode("AWS4" + secret), dateStamp);
+  const kRegion = await hmac(kDate, region);
+  const kService = await hmac(kRegion, service);
+  const kSigning = await hmac(kService, "aws4_request");
+  const signature = bufToHex(await hmac(kSigning, stringToSign));
+  const authorization = "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/" + credentialScope + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature;
+  const res = await fetch("https://" + host + canonicalUri, {
+    method: "DELETE",
+    headers: { "x-amz-date": amzDate, "x-amz-content-sha256": payloadHash, "authorization": authorization }
+  });
+  return { status: res.status, url: "https://" + host + canonicalUri, signedHeaders, amzDate, payloadHash };
 }
 
 /* ---------- 요청 처리 ---------- */
@@ -254,9 +294,55 @@ export default {
         return json(status, { ok: false, code: (e && e.code) || "error", error: (e && e.message) || "요청을 처리하지 못했어요" }, pre);
       }
     }
+    if (url.pathname === "/object/delete" && request.method === "POST") {
+      try {
+        const projectId = env.FIREBASE_PROJECT_ID || "harutodo-bf5c7";
+        const authz = request.headers.get("authorization") || "";
+        const m = /^Bearer\s+(.+)$/i.exec(authz);
+        if (!m) throw authErr("로그인이 필요해요 (Firebase ID 토큰이 없어요)");
+        const tok = await verifyFirebaseIdToken(m[1].trim(), projectId, Date.now());
+        const allowedUids = String(env.ALLOWED_UIDS || "").split(",").map((s) => s.trim()).filter(Boolean);
+        if (allowedUids.length && !allowedUids.includes(tok.uid)) {
+          const e = new Error("이 계정은 데이로그 저장소에 접근할 수 없어요");
+          e.status = 403; e.code = "uid-not-allowed";
+          throw e;
+        }
+        let body = {};
+        try { body = await request.json(); } catch (e) { body = {}; }
+        const key = String((body && body.key) || "");
+        const km = KEY_RE.exec(key);
+        if (!km || key.indexOf("..") >= 0) {
+          const e = new Error("저장 키는 daylog/<내 uid>/photos/<파일명> 형식이어야 해요");
+          e.status = 400; e.code = "invalid-key";
+          throw e;
+        }
+        if (km[1] !== tok.uid) {
+          const e = new Error("다른 사용자의 저장소에는 접근할 수 없어요");
+          e.status = 403; e.code = "key-uid-mismatch";
+          throw e;
+        }
+        let del;
+        try {
+          del = await deleteR2Object(env, { key, nowMs: Date.now() });
+        } catch (e) {
+          if (e && e.status) throw e; // worker-not-configured(500) 등
+          const be = new Error("R2 객체를 삭제하지 못했어요 · 연결을 확인해 주세요");
+          be.status = 502; be.code = "r2-delete-failed";
+          throw be;
+        }
+        const st = del.status;
+        if (st === 204 || st === 200 || st === 404) {
+          return json(200, { ok: true, key, deleted: st === 204 || st === 200 }, pre);
+        }
+        return json(502, { ok: false, code: "r2-delete-failed", error: "R2 객체를 삭제하지 못했어요 (R2 HTTP " + st + ")" }, pre);
+      } catch (e) {
+        const status = e && e.status ? e.status : 500;
+        return json(status, { ok: false, code: (e && e.code) || "error", error: (e && e.message) || "요청을 처리하지 못했어요" }, pre);
+      }
+    }
     return json(404, { ok: false, code: "not-found", error: "없는 경로예요" }, pre);
   }
 };
 
 /* 테스트용 내부 노출(Cloudflare Workers 런타임에서는 무해) */
-export const __test__ = { presignR2, verifyFirebaseIdToken, uriEncode, WORKER_VERSION };
+export const __test__ = { presignR2, deleteR2Object, verifyFirebaseIdToken, uriEncode, WORKER_VERSION };

@@ -3,7 +3,7 @@
 > Day One의 차분한 저널 감성을 바탕에 두고 **‘과거의 오늘’**·**사진이 꽉 찬 캘린더**·**기상청 날씨 스냅샷**·**3패널 스와이프 캘린더**·**전체 일기 PDF 내보내기**·**지문 잠금**·**Cloudflare R2 사진 보관**·**Day One JSON 이사 마법사**를 담은 정적 PWA입니다.
 > 빌드 도구 없이 정적 HTML/CSS/JS로 동작하며, 오프라인에서도 100% 열립니다.
 
-- **버전/상태**: **v1.1.1** (asset **v1.1.6**) — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130%·5% 단위 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)** + **실기기 터치 쓸어내려 닫기/엣지 스와이프 보강 · 잠금 화면 자동 지문인식 · 서비스워커 Network-First 자동 갱신** + **캘린더 날짜 테두리 잘림 수정 · 년월 터치 날짜 이동 팝업 · 캘린더 탭 재터치 오늘 복귀 · 추억 날짜(월·일) 선택 · Android 시스템 뒤로가기 통합 가드 · 캘린더 셀 날씨 제거 · 캘린더 좌우 스와이프 최적화(touch·rAF·transitionend·패널 재사용)** + **R2 1600px 본문용 업로드·완료/실패 토스트 · r2Key 사진 presignGet 자동 로드 · 사진 [고화질 저장]**
+- **버전/상태**: **v1.1.1** (asset **v1.1.7**) — v1.1.0(Firebase 실연동·IndexedDB 캐시·3,032편+ 대용량·Android `BiometricPrompt`·R2 Worker) + **설정 › 화면**(시스템 자동 테마·글자 크기 80~130%·5% 단위 게이지) + **매월 1일 자동 JSON 백업** + **좌측 엣지 스와이프 뒤로가기** + **이탈 시 0ms 즉시 자동 저장** + **AI 삽화(사진 없는 일기 전용 · 미리보기 확인 모달 · AI 삽화 배지)** + **실기기 터치 쓸어내려 닫기/엣지 스와이프 보강 · 잠금 화면 자동 지문인식 · 서비스워커 Network-First 자동 갱신** + **캘린더 날짜 테두리 잘림 수정 · 년월 터치 날짜 이동 팝업 · 캘린더 탭 재터치 오늘 복귀 · 추억 날짜(월·일) 선택 · Android 시스템 뒤로가기 통합 가드 · 캘린더 셀 날씨 제거 · 캘린더 좌우 스와이프 최적화(touch·rAF·transitionend·패널 재사용)** + **R2 1600px 본문용 업로드·완료/실패 토스트 · r2Key 사진 presignGet 자동 로드 · 사진 [고화질 저장]** + **휴지통 영구 삭제·모두 비우기·30일 만료 자동 정리 시 R2 사진도 Worker `/object/delete`로 함께 완전 삭제(공유 키 보존 · 휴지통 보관 중에는 삭제 안 함)**
 - **공개 배포**: https://kig0402.github.io/daylog/ · 저장소: https://github.com/kig0402/daylog (GitHub Pages · `main` 루트 · HTTPS)
 - **실행**: `python3 -m http.server 8080` 후 `http://localhost:8080/` (또는 아무 정적 서버)
 - **v1.0.1 기능 100% 유지**: 기상청 날씨·일기별 스냅샷, 3패널 캘린더 스와이프, PDF 인쇄 미리보기(`window.print()` → PDF 저장), 휴지통 30일, 잠금 화면, Day One JSON 이사 마법사, JSON/ZIP/Markdown 내보내기
@@ -17,9 +17,9 @@ daylog/
 ├── index.html                  # 앱 셸(4탭 · 3패널 캘린더 · PDF 미리보기 · 잠금 화면 · 아이콘 스프라이트 · Firebase compat SDK 10.14.1 로드)
 ├── styles.css                  # 디자인 시스템(라이트/다크, 모바일 390 / PC 1280) + @media print + v1.1.0 계정/R2/진행률 + v1.1.1 --font-scale·화면 카드·엣지 인디케이터 스타일
 ├── app.js                      # 상태·렌더링·상호작용 + IndexedDB 캐시 + Firebase 실연동 + DayLogNative 브리지 + 배치 가져오기
-├── r2-client.js                # Cloudflare R2 Presigned PUT/GET 클라이언트 (Worker URL은 localStorage에만)
+├── r2-client.js                # Cloudflare R2 Presigned PUT/GET + deleteObject(영구 삭제) 클라이언트 (Worker URL은 localStorage에만)
 ├── cloudflare-worker/
-│   ├── worker.js               # 복사-붙여넣기 배포용 Worker (Firebase ID 토큰 RS256 검증 → 5분 만료 R2 Presigned URL)
+│   ├── worker.js               # 복사-붙여넣기 배포용 Worker v1.2.0 (Firebase ID 토큰 RS256 검증 → 5분 만료 R2 Presigned URL · POST /object/delete 서버-사이드 SigV4 DELETE)
 │   ├── wrangler.toml.example   # wrangler.toml 예시(값만 채우기)
 │   └── README.md               # R2 연결 3단계 가이드
 ├── sample-data.js              # 한국어 샘플 일기 18편 + 사진 19장 매핑 (샘플 모드 전용)
@@ -29,7 +29,7 @@ daylog/
 ├── assets/p01.jpg ~ p19.jpg    # 오프라인 포스트카드 사진 19장
 ├── icon.svg · icon-192.png · icon-512.png
 ├── manifest.webmanifest        # PWA 매니페스트
-├── sw.js                       # 서비스워커 (daylog-v1.1.5, 앱 셸 30개 캐시 · HTML/JS/CSS는 Network-First · 이미지만 Cache-First)
+├── sw.js                       # 서비스워커 (daylog-v1.1.7, 앱 셸 30개 캐시 · HTML/JS/CSS는 Network-First · 이미지만 Cache-First)
 ├── README.md                   # 이 문서
 └── tools/                      # 로컬 검증 전용 (.gitignore로 저장소 제외)
     ├── harness.mjs             # 로컬 서버 + Playwright 오프라인 컨텍스트 하네스
@@ -42,7 +42,10 @@ daylog/
     ├── preview-v115.mjs · compose_previews_v115.py  # v1.1.5 미리보기 PNG 캡처/합성
     ├── preview-ai.mjs · compose_previews_v113.py · ai-mock1.png · ai-mock2.png  # AI 삽화 미리보기 PNG 캡처/합성(모의 응답)
     ├── firebase-mock.js        # 오프라인 Firebase compat 목 (실제 Firebase 무연결)
-    ├── test-worker.mjs         # Cloudflare Worker 단위 테스트 17체크 (SigV4 독립 대조 포함)
+    ├── verify-v116.mjs         # v1.1.6(asset) 30체크 (1600px 업로드·토스트·r2Key 자동 로드·[고화질 저장])
+    ├── verify-v117.mjs         # v1.1.7(asset) 29체크 (휴지통 이동/단건/비우기/30일 만료 R2 삭제·공유 키 보존·실패 토스트)
+    ├── test-worker.mjs         # Cloudflare Worker 단위 테스트 17체크 (v1.2.0 · SigV4 독립 대조 포함)
+    ├── test-worker-delete.mjs  # Worker POST /object/delete 단위 테스트 19체크 (401/403/400·서버-사이드 SigV4 DELETE 서명 대조·204/404/502)
     ├── verify-report.json / verify-v110-report.json / verify-v111-report.json / worker-test-report.json
     ├── offline-sw.mjs          # 서비스워커 오프라인 동작 확인
     ├── live-smoke.mjs          # 라이브 URL 스모크 체크
@@ -101,6 +104,16 @@ daylog/
 - **Firestore 안전**: `cloudPhotos()`는 허용 필드만 골라 담는 화이트리스트라 `fullSrc`(base64)는 Firestore 문서에 절대 들어가지 않습니다(원격에는 `r2Key`/`localOnly` 메타만). 리비전 스냅샷(`revs`)에는 `fullSrc`를 복제하지 않아 저장 용량을 아낍니다. 임시초안(localStorage)은 한도 초과 시 `fullSrc`만 빼고 400px로 보관합니다.
 - **r2Key 사진 자동 로드(presignGet)**: 다른 기기·캐시 삭제 등으로 로컬 `src`가 없고 `r2Key`만 있는 사진은 상세·목록·캘린더·추억·날짜 패널에서 `DayLogR2.presignGet()`의 5분 만료 서명 GET URL로 R2 1600px WebP를 자동 로드합니다(같은 키는 in-flight 공유 + r2-client 45초 캐시 재사용, 로컬 `src`가 있으면 R2 GET 없음). 불러오는 동안 자리표시자(SVG)와 "R2에서 고화질 사진 불러오는 중…" 안내, 실패 시 실패 자리표시자와 "R2 사진을 불러오지 못했어요 · 연결·로그인 확인" 배지를 보여줍니다.
 - **[고화질 저장]**: 상세 하단 `#detailPhotoBar`에 사진마다 버튼을 두고, `r2Key`+R2 사용 가능 시 `presignGet` URL로 받은 1600px WebP Blob(파일명 `daylog_YYYY-MM-DD_N.webp`) → 로컬 `fullSrc` → `src` 순으로 폴백해 기존 `triggerDownload(blob URL + a[download])`로 저장합니다(Android WebView 브리지 호환). 완료 시 `"고화질 저장 완료 · <파일명> (1600px WebP)"`, 실패 시 `"고화질 사진을 내려받지 못했어요 · 연결과 로그인을 확인해 주세요"` 토스트.
+
+## 1.10 v1.1.7 (asset) 핵심 — 휴지통 영구 삭제 시 R2 사진 자동 완전 삭제
+
+- **웹 전용 수정** (`android/`·`.github/`·실제 Firebase 데이터·기존 R2 버킷 내 사용자 사진 5장 무변경 — APK 재설치 불필요). 에셋 쿼리 `?v=1.1.7`, SW 캐시 `daylog-v1.1.7`, Worker `v1.2.0`.
+- **휴지통 이동(소프트 삭제)은 그대로 30일 보관** — R2 삭제를 호출하지 않아 복원하면 사진이 그대로 살아 있습니다. R2 삭제는 **영구 삭제(단건) · 휴지통 모두 비우기 · 30일 만료 자동 정리** 세 경로에서만 실행됩니다.
+- **공유 키 보존**: 삭제되는 일기의 `photos[].r2Key` 중 **현재 살아 있는 일기(`state.entries`)나 남아 있는 휴지통 항목(`state.trash`)이 아직 참조 중인 키는 제외**하고 고유 키만 순차 삭제합니다(`collectExclusiveR2Keys` → `deleteR2PhotosForKeys`). 같은 일기의 중복 키는 1회만 지웁니다.
+- **30일 만료 자동 정리**: `purgeAt`이 지난 휴지통 항목은 앱 시작·원격 pull 직후·휴지통 열기 시 자동으로 영구 삭제(로컬 + Firestore `deleteDoc` + R2). 기간이 남은 항목은 건드리지 않습니다. 토스트 `"보관 기간(30일)이 지난 일기 N편을 영구 삭제했어요"`.
+- **R2 삭제는 Worker가 서버-사이드 SigV4 DELETE** — `r2-client.deleteObject({ idToken, key })` → `POST /object/delete`(Bearer Firebase ID 토큰). Worker가 본인 uid 폴더 키인지 검사한 뒤 `DELETE https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com/<bucket>/<key>`를 `x-amz-content-sha256`(빈 본문 해시)·`x-amz-date`·`Authorization: AWS4-HMAC-SHA256`으로 서명해 보냅니다. **브라우저에 R2 키가 전혀 노출되지 않고, R2 버킷 CORS에 DELETE를 추가할 필요도 없습니다.** R2 `204`/`404`(이미 없음) → `200 { ok:true, key, deleted }`, 그 외 → `502 r2-delete-failed`.
+- **토스트**: 삭제된 R2 사진이 있으면 `"R2 사진 N장도 함께 완전 삭제했어요"`(cloud/ok), 일부·전체 실패 시 `"R2 사진 M장은 삭제하지 못했어요 · 연결/로그인을 확인해 주세요"`(info/warn). R2 미설정·미로그인은 조용히 건너뛰고 로컬/Firestore 삭제는 정상 진행합니다(사진은 R2에 남아 유실 없음).
+- **Worker v1.2.0**: `POST /object/delete` 추가 — 기존 `/presign/*`와 동일하게 Origin 검사(허용 밖 403)·RS256 ID 토큰 검증(무토큰 401)·`ALLOWED_UIDS` 검사·키 형식(`^daylog/<uid>/photos/[A-Za-z0-9._-]{1,160}$`)·`..` 차단·uid 소유권 검사(타 uid 403 `key-uid-mismatch`). `/health`의 `version`이 `1.2.0`. 기존 `/health`·`/presign/put`·`/presign/get` 동작·바인딩은 그대로입니다.
 
 ## 2. v1.1.0 핵심 — Firebase 실연동 (하루투두 계정 그대로)
 
@@ -165,12 +178,13 @@ window.onDayLogBiometricResult(ok: boolean, err?: string)
 - **앱**: `설정·백업 › 저장소` 카드의 **`R2 Worker URL` 입력칸**(저장/연결 테스트/해제).
   - Worker URL은 `localStorage daylog.r2WorkerUrl.v1`에만 저장되며 JSON/ZIP/PDF 내보내기와 GitHub 저장소에 포함되지 않습니다.
   - 미설정·로그인 전·오프라인이면 `r2-client.js`는 아무 요청도 하지 않고 앱은 **로컬(IndexedDB) 폴백**으로 안전하게 동작합니다.
-  - 연결 테스트: Worker `/health` → `연결됨 · daylog-r2-worker v1.1.0 · TTL 300초 · 서명 URL 5분 만료`.
+  - 연결 테스트: Worker `/health` → `연결됨 · daylog-r2-worker v1.2.0 · TTL 300초 · 서명 URL 5분 만료`.
   - 사진 저장 시 로그인+Worker URL이 있으면 `queueR2PhotoUpload`가 사진을 `daylog/<uid>/photos/<entryId>_<idx>_1600.webp` 키로 업로드하고 사진 객체에 `r2Key`를 남깁니다(실패해도 로컬 원본 유지).
-- **r2-client.js**: `getWorkerUrl/setWorkerUrl/validWorkerUrl/isConfigured`, `keyForPhoto`, `health`, `presignPut`, `presignGet`(45초 안전 캐시), `uploadBlob`, `getBlobUrl({asBlob})`. 키 형식(`daylog/<uid>/photos/<파일명>`)을 클라이언트에서도 검증하고, Firebase ID 토큰이 없으면 `no-token`으로 거부합니다.
+- **r2-client.js**: `getWorkerUrl/setWorkerUrl/validWorkerUrl/isConfigured`, `keyForPhoto`, `health`, `presignPut`, `presignGet`(45초 안전 캐시), `uploadBlob`, `getBlobUrl({asBlob})`, `deleteObject({idToken,key})`(v1.1.7 · 성공 시 같은 키의 presignGet 메모리 캐시도 제거). 키 형식(`daylog/<uid>/photos/<파일명>`)을 클라이언트에서도 검증하고, Firebase ID 토큰이 없으면 `no-token`으로 거부합니다.
 - **Worker(`cloudflare-worker/worker.js`)**:
-  - `GET /health` → `{ok, service:'daylog-r2-worker', version:'1.1.0', ttl:300}`
+  - `GET /health` → `{ok, service:'daylog-r2-worker', version:'1.2.0', ttl:300}`
   - `POST /presign/put` · `POST /presign/get` — `Authorization: Bearer <Firebase ID 토큰>` 필수.
+  - `POST /object/delete` (v1.2.0) — body `{key}` · 같은 인증/권한 검사 후 Worker가 서버-사이드 SigV4 `DELETE`로 R2 객체를 지웁니다(R2 204/404 → `200 {ok:true, key, deleted}`, 그 외 → `502 r2-delete-failed`).
   - 토큰 검증: Google 공개 JWK(`securetoken@system.gserviceaccount.com`, Cache-Control max-age로 메모리 캐시)로 **RS256 서명·aud·iss·exp·iat·sub** 검증, `FIREBASE_PROJECT_ID` 불일치 거부, `ALLOWED_UIDS`(선택) 제한.
   - 키 검증: `daylog/<토큰 uid>/photos/<파일명>`만 허용(다른 uid → 403 `key-uid-mismatch`, 형식 오류 → 400 `invalid-key`).
   - R2 Presigned URL: 순수 WebCrypto **AWS SigV4**(`AWS4-HMAC-SHA256`, `X-Amz-Expires` 최대 300초, `X-Amz-SignedHeaders=host`, `UNSIGNED-PAYLOAD`), 호스트 `<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`, path-style `/<bucket>/<key>`.
@@ -190,7 +204,7 @@ window.onDayLogBiometricResult(ok: boolean, err?: string)
 - 작성/수정: 날씨 배지 + 보정 패널(아이콘·상태·기온), WebP 2벌(400/1600px), EXIF 날짜, 2초 자동 임시저장, 태그.
 - 내보내기: JSON · ZIP(사진 포함) · Markdown · **PDF**(인쇄 미리보기 → `window.print()` → PDF로 저장, 표지·월별·일기 카드, 오프라인 100%).
 - 날씨: 기상청(KMA) 단기·중기 + Open-Meteo 폴백 + 직접 선택 보정. 키는 `localStorage daylog.kmaKey.v1`에만.
-- 휴지통: 2단계 삭제 확인 → 30일 D-day → 복원/영구 삭제/모두 비우기.
+- 휴지통: 2단계 삭제 확인 → 30일 D-day → 복원/영구 삭제/모두 비우기. 영구 삭제·모두 비우기·30일 만료 자동 정리 시 그 일기의 **R2 사진도 함께 완전 삭제**(공유 키는 보존, v1.1.7).
 
 ## 7. 검증 결과 (오프라인 Playwright · 2027-01-01 KST 고정)
 
@@ -203,8 +217,10 @@ window.onDayLogBiometricResult(ok: boolean, err?: string)
 | `tools/verify-v114.mjs` (v1.1.4 asset 신규) | **72 / 72 PASS** | S1~S8 정적(버전·상수·터치 핸들러·CSS·자동 지문·SW Network-First·SW 등록) / C1~C4 런타임 CSS(.sheet-grip 40×33·바 40×5·#dayGrip·헤더 touch-action:none) / D1~D24 실제 터치(CDP `Input.dispatchTouchEvent`·hasTouch)로 detail·composer·ai·dayPanel 손잡이/헤더/본문(scrollTop 0·>0·위로 스크롤)/textarea/짧은 드래그/touchcancel/플릭 → 닫힘·0ms 자동 저장·원위치 / E1~E17 x=36 엣지 스와이프(인디케이터·60px 닫힘·40px 미발동·세로 우세·x=60 미발동·탭 복귀·캘린더 비충돌·날짜 시트·잠금 차단·자동 저장·touchcancel) + 캘린더 중앙 터치 월 이동 / M1~M13 잠금 자동 지문인식(첫 실행 자동 1회·취소 후 재호출 0·버튼 재시도·백그라운드→복귀 1회·복귀 재잠금·lock.busy 중복 금지·브라우저 자동 0) / W1~W5 서비스워커(구 캐시 daylog-v1.1.0 + 낡은 index/app/styles 심은 뒤 온라인 새로고침 → Network-First 최신 로드·캐시 교체 → 오프라인 폴백 18편·썸네일) |
 | `tools/verify-v115.mjs` (v1.1.5 asset 신규) | **90 / 90 PASS** | S1~S14 정적(버전·inset 링 CSS·년월 버튼·날짜 팝업·탭 재터치·추억 날짜 선택·통합 히스토리 가드·셀 날씨 제거·스와이프 touch/rAF/transitionend/패널 재사용) / R1~R6 오늘·7열·막행 테두리 잘림 0px / W1~W9 셀 날씨 0개 + 다른 화면 날씨 유지 / C1~C11 날짜 이동 팝업 / T1~T6 캘린더 탭 재터치 오늘 복귀 / M1~M8 추억 날짜 선택 / H1~H25 시스템 뒤로가기 가드(우선순위·직전 탭·2초 종료 창·깊이 고정·새로고침 유지) / P1~P10 스와이프 최적화(터치 경로·rAF·transitionend·노드 재사용·연속 스와이프·엣지 양보) / PC 점검·넘침 0·pageerror 0 |
 | `tools/verify-v116.mjs` (v1.1.6 asset 신규) | **30 / 30 PASS** | S1~S5 정적(버전·fullSrc·토스트 문구·presignGet·[고화질 저장]·CSS) / P1~P17 사진 추가(실제 해상도 400/1600 분리)·mock R2 PUT이 1600px WebP(해상도 1600 · 바이트 == w1600)·업로드 성공/실패 토스트·0장/스킵 침묵·Firestore에 fullSrc 없음·IndexedDB r2Key·목록 400px/상세 1600px·[고화질 저장] R2/ fullSrc 폴백 / N1~N4 새 기기 r2Key만 → presignGet 자동 로드(presignGet 1회 공유·상세 1600px) / E1~E4 presignGet 실패 → 실패 자리표시자·안내 배지·실패 토스트 |
-| `tools/test-worker.mjs` | **17 / 17 PASS** | `/health` · 무토큰 401 · PUT/GET Presign(SigV4 **독립 계산 서명 일치**) · 5분 만료 상한 · uid 폴더 이탈 403 · 잘못된 키 400 · 만료/aud/iss/서명 변조 401 · JWK 캐시 · CORS · 환경변수 누락 500 · ALLOWED_UIDS · 404 |
-| `tools/offline-sw.mjs` | PASS | 서비스워커 `daylog-v1.1.4` 캐시(30개) → 네트워크 차단 후 새로고침 → 18편·썸네일 정상 |
+| `tools/verify-v117.mjs` (v1.1.7 asset 신규) | **29 / 29 PASS** | S1~S7 정적(버전·공유 키 보존·토스트 문구·만료 자동 정리·소프트 삭제 무호출·r2-client deleteObject·Worker 1.2.0) / T1~T3 휴지통 이동 2단계 확인 → `/object/delete` **0회**·R2 보존 / T4~T7 단건 영구 삭제 → 그 일기 r2Key만 정확히 삭제·ok 토스트·Firestore deleteDoc / E1~E5 휴지통 비우기 → 고유 키 3개만 삭제(중복 1회)·활성 일기 공유 키 보존·ok 토스트 / A1~A4 30일 만료 자동 정리(만료 항목만 · 남은 항목 보존) / F1~F4 삭제 API 500 → warn 토스트·앱 정상·Firestore 삭제 정상 / N1 R2 미설정 → 조용히 건너뜀 · 넘침 0px · pageerror 0 |
+| `tools/test-worker.mjs` | **17 / 17 PASS** | (v1.2.0) `/health` · 무토큰 401 · PUT/GET Presign(SigV4 **독립 계산 서명 일치**) · 5분 만료 상한 · uid 폴더 이탈 403 · 잘못된 키 400 · 만료/aud/iss/서명 변조 401 · JWK 캐시 · CORS · 환경변수 누락 500 · ALLOWED_UIDS · 404 |
+| `tools/test-worker-delete.mjs` (v1.2.0 신규) | **19 / 19 PASS** | D1 `/health` v1.2.0 · D2 무토큰 401 · D3 허용 밖 Origin 403 · D4 타 uid 403 · D5 잘못된 키/`..` 400 · D6~D9 본인 키 → **서버-사이드 SigV4 DELETE 서명 독립 계산 일치**·204 → deleted:true · D10 404 → deleted:false 멱등 · D11~D12 R2 500/예외 → 502 · D13 환경변수 누락 500 · D14 ALLOWED_UIDS · D15 만료/변조 401 · D16 OPTIONS 204 CORS · D17~D19 presign 회귀·404 |
+| `tools/offline-sw.mjs` | PASS | 서비스워커 `daylog-v1.1.7` 캐시(30개) → 네트워크 차단 후 새로고침 → 18편·썸네일 정상 |
 | 오류·넘침 | 0 | pageerror 0 · 콘솔 에러 0(외부 날씨 API·gstatic Firebase SDK는 오프라인 목에서 차단되어 생기는 브라우저 네트워크 로그만 하네스에서 제외) · 가로 넘침 0px(모바일/PC·신규 카드·3,032편 목록 포함) |
 
 > 실제 사용자 Firebase 데이터(`haru_users/{uid}`)에는 테스트 쓰기/삭제를 하지 않았습니다. 모든 Firebase 연동 검증은 `tools/firebase-mock.js`(localStorage 기반 가짜 Firestore/Auth) + 정적 코드 검증으로만 진행했습니다. Worker는 Node WebCrypto로 오프라인 단위 검증했습니다.

@@ -1,7 +1,9 @@
 /* ============================================================
-   데이로그(DayLog) v1.1.0 — Cloudflare R2 presigned client (r2-client.js)
+   데이로그(DayLog) v1.2.0 — Cloudflare R2 presigned client (r2-client.js)
    - 사진 원본은 비공개 R2 버킷에 보관하고, 앱은 Cloudflare Worker가 발급한
      "5분 만료 Presigned PUT/GET URL"로만 업로드·조회한다.
+   - v1.1.7: 영구 삭제한 일기의 사진은 Worker의 POST /object/delete로 R2에서
+     완전히 지운다(서버-사이드 SigV4 DELETE · 브라우저에 R2 키 미노출).
    - Worker URL은 이 브라우저(localStorage)에만 저장하며, JSON/ZIP/PDF 백업과
      GitHub 저장소에는 절대 포함되지 않는다.
    - 브라우저 번들·저장소에는 R2 API 키/시크릿이 들어가지 않는다.
@@ -135,6 +137,19 @@
       });
     });
   }
+  /* v1.1.7 — R2 객체 영구 삭제: Worker POST /object/delete → Worker가 서버-사이드 SigV4 DELETE 수행.
+     성공하면 같은 key의 presignGet 메모리 캐시도 함께 지운다. */
+  function deleteObject(opts) {
+    opts = opts || {};
+    if (!opts.idToken) return Promise.reject(makeErr("로그인 후 이용할 수 있어요 (Firebase ID 토큰 필요)", "no-token"));
+    if (!validKey(opts.key)) return Promise.reject(makeErr("저장 키 형식이 올바르지 않아요 (daylog/<uid>/photos/<파일명>)", "invalid-key"));
+    var key = opts.key;
+    return workerFetch("/object/delete", { method: "POST", idToken: opts.idToken, body: { key: key } }).then(function (d) {
+      if (!d || d.ok !== true) throw makeErr("R2 객체를 삭제하지 못했어요", "delete-failed");
+      delete memCache[key];
+      return { ok: true, key: d.key || key, deleted: d.deleted !== false };
+    });
+  }
   /* 서명 GET URL 발급 (조회 전용) */
   function getBlobUrl(opts) {
     return presignGet(opts).then(function (p) {
@@ -162,6 +177,7 @@
     health: health,
     presignPut: presignPut,
     presignGet: presignGet,
+    deleteObject: deleteObject,
     uploadBlob: uploadBlob,
     getBlobUrl: getBlobUrl,
     _clearCache: function () { memCache = {}; }
