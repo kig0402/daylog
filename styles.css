@@ -2139,13 +2139,14 @@ html[data-theme="dark"] .detail-sheet.hero-photo .sheet-grip span { background: 
   .pc-detail .detail-hero .hero-count { right: 14px; bottom: 12px; }
 
   /* ---------- 2열 공통: 선택한 일기 하이라이트 ---------- */
-  .entry-row.is-selected { border-color: var(--accent); background: var(--accent-softer); box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-sm); }
+  /* v1.3.6 — 선택 링을 inset(카드 안쪽)으로 그려 streak 컨테이너(overflow) 경계에서 상·하·좌·우가 잘리지 않게 한다 */
+  .entry-row.is-selected { border-color: var(--accent); background: var(--accent-softer); box-shadow: inset 0 0 0 2px var(--accent-soft), var(--shadow-sm); }
   .entry-row.is-selected .date-box { background: linear-gradient(160deg, #3DB9FF, #1D9BF0); }
   .entry-row.is-selected .date-box .d-day, .entry-row.is-selected .date-box .d-week { color: #fff; }
-  .dp-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-  .tl-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-  .hero-card.is-selected { outline: 3px solid var(--accent); outline-offset: 2px; }
-  .reel-item.is-selected { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .dp-card.is-selected { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent-soft); }
+  .tl-card.is-selected { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent-soft); }
+  .hero-card.is-selected { outline: 3px solid var(--accent); outline-offset: -3px; }
+  .reel-item.is-selected { outline: 3px solid var(--accent); outline-offset: -3px; }
 
   /* ---------- 2열: 목록 ---------- */
   #view-list .view-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; padding: 22px 18px 0; }
@@ -2323,3 +2324,17 @@ html[data-theme="dark"] .hero-card.is-text .hero-comments-chip { background: rgb
   .cm-actions { max-width: 48%; }
   .detail-comments { padding: 11px 11px; }
 }
+
+/* ============================================================
+   v1.3.6 — PC 3단 우측 상세 상단 이전(‹)/다음(›) 일기 버튼 (≥1024px PC 전용)
+   ============================================================ */
+.pcd-head-left { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.pcd-head-left .pcd-head-title { flex: 1 1 auto; min-width: 0; }
+.pcd-nav { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.pcd-nav-btn { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 11px; background: var(--surface); border: 1px solid var(--border); color: var(--text-2); cursor: pointer; transition: background-color .15s, color .15s, border-color .15s, opacity .15s; }
+.pcd-nav-btn .ic { width: 17px; height: 17px; }
+.pcd-nav-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+.pcd-nav-btn:active:not(:disabled) { transform: scale(.96); }
+.pcd-nav-btn:focus-visible { outline: 0; box-shadow: 0 0 0 3px var(--accent-soft); border-color: var(--accent); }
+.pcd-nav-btn:disabled { opacity: .34; cursor: default; pointer-events: none; }
+@media (max-width: 1023px) { .pcd-nav { display: none; } }

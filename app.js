@@ -1,5 +1,11 @@
 /* ============================================================
-   데이로그(DayLog) v1.3.5 — app.js
+   데이로그(DayLog) v1.3.6 — app.js
+   - v1.3.6 (asset — 웹 전용): PC 3단 우측 상세 상단에 이전(‹)/다음(›) 일기 방향 버튼
+       ① #pcDetailPane 상단 바(pcDetailHeadHtml)에 ‹ 이전(더 오래된 일기) · › 다음(더 최신 일기) 버튼 — 모바일 상세 스와이프와 같은 detailOrderAsc() 순서
+       ② 가장 오래된/최신 일기에서는 해당 버튼 disabled · 툴팁/aria-label 명확히
+       ③ 클릭 시 즉시 전환 + 2열 목록 선택 하이라이트·스크롤 위치 동기화(pcRevealSelection)
+       ④ 키보드 ←/→ 도 PC 3단 상세에서 동작(입력창·댓글 입력칸 포커스 중에는 양보·모달/입력 오버레이 시 양보)
+       ⑤ PC 전용(≥1024px 3단 패널)으로만 노출 — 모바일 레이아웃 무영향
    - v1.3.5 (asset — 웹 전용): 일기 하단 댓글(내 댓글) 기능 추가
        ① entry.comments: [{ id, text, createdAt, updatedAt? }] — 선택 필드(기존 일기·Day One 가져오기·백업 JSON 100% 하위 호환)
        ② 상세(모바일 상세 시트 + PC 3단 우측 상세 패널) 일기 본문 하단에 💬 내 댓글 (N) 컴팩트 섹션 · 한 줄 입력칸 + [등록](Enter) · 날짜 표기(YYYY-MM-DD HH:mm)
@@ -112,7 +118,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.3.5";
+  var APP_VERSION = "1.3.6";
   var PC3_MQ = "(min-width: 1024px)"; // v1.3.0 — PC 3단 패널(1열 메뉴 · 2열 상세 목록 · 3열 인라인 상세) 적용 폭
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
@@ -6104,12 +6110,66 @@
   }
   function pcDetailHeadHtml(e) {
     var dp = parts(e.date);
-    return '<div class="pcd-head-title"><span class="pcd-eyebrow">일기 상세</span>' +
-      '<span class="pcd-head-date">' + esc(dp.y + "년 " + dp.m + "월 " + dp.d + "일 " + WEEK[dowIdx(e.date)] + "요일") + "</span></div>" +
+    /* v1.3.6 — 모바일 상세 스와이프와 같은 순서(detailOrderAsc: 오래된→최신)의 이전/다음 일기 버튼 */
+    var prevAdj = detailAdjacent(e.id, -1);
+    var nextAdj = detailAdjacent(e.id, 1);
+    var hasPrev = !!(prevAdj && prevAdj.entry);
+    var hasNext = !!(nextAdj && nextAdj.entry);
+    return '<div class="pcd-head-left">' +
+      '<div class="pcd-nav" role="group" aria-label="일기 이동">' +
+      '<button class="pcd-nav-btn" type="button" id="pcdPrevBtn" data-pc-nav="prev" aria-label="이전 일기 (더 오래된 일기)" title="이전 일기 (더 오래된 일기)"' + (hasPrev ? "" : " disabled") + '>' + icon("chev-left") + '</button>' +
+      '<button class="pcd-nav-btn" type="button" id="pcdNextBtn" data-pc-nav="next" aria-label="다음 일기 (더 최신 일기)" title="다음 일기 (더 최신 일기)"' + (hasNext ? "" : " disabled") + '>' + icon("chev-right") + '</button>' +
+      '</div>' +
+      '<div class="pcd-head-title"><span class="pcd-eyebrow">일기 상세</span>' +
+      '<span class="pcd-head-date">' + esc(dp.y + "년 " + dp.m + "월 " + dp.d + "일 " + WEEK[dowIdx(e.date)] + "요일") + "</span></div></div>" +
       '<div class="pcd-actions">' +
       '<button class="pcd-act" type="button" id="pcdEditBtn" aria-label="이 일기 수정">' + icon("pencil") + "<span>수정</span></button>" +
       '<button class="pcd-act danger" type="button" id="pcdDeleteBtn" aria-label="이 일기 삭제">' + icon("trash") + "<span>삭제</span></button>" +
       "</div>";
+  }
+  /* v1.3.6 — PC 3단 상세 이전/다음 전환: 즉시 해당 일기로 바꾸고 2열 목록 선택·스크롤 동기화 */
+  function pcRevealSelection(id) {
+    if (!id) return;
+    var el = document.querySelector("#main .view.active [data-entry=\"" + id + "\"]");
+    if (!el && state.view === "list") {
+      var all = filteredEntries();
+      var ridx = all.findIndex(function (x) { return x.id === id; });
+      if (ridx >= 0 && ridx >= Math.max(LIST_PAGE_SIZE, state.listLimit || LIST_PAGE_SIZE)) {
+        state.listLimit = ridx + 1;
+        renderListContainer();
+        el = document.querySelector("#main .view.active [data-entry=\"" + id + "\"]");
+      }
+    }
+    if (!el && state.view === "calendar") {
+      var ent = detailEntryById(id);
+      if (ent) {
+        state.selectedDate = ent.date;
+        state.calMonth = ent.date.slice(0, 7);
+        renderCalendar();
+        el = document.querySelector("#main .view.active [data-entry=\"" + id + "\"]");
+      }
+    }
+    if (!el && state.view === "memories") {
+      var ent2 = detailEntryById(id);
+      if (ent2) {
+        state.memDate = today.slice(0, 4) + "-" + ent2.date.slice(5);
+        state.memYear = Number(ent2.date.slice(0, 4));
+        renderMemories();
+        el = document.querySelector("#main .view.active [data-entry=\"" + id + "\"]");
+      }
+    }
+    pcMarkSelection(id);
+    if (el) { try { el.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (e) {} }
+  }
+  function pcDetailStep(dir) {
+    if (!state.detailId) return null;
+    var adj = detailAdjacent(state.detailId, dir);
+    if (!adj || !adj.entry) return null;
+    state.detailId = adj.entry.id;
+    renderPcDetail();
+    syncPcSelection();
+    pcRevealSelection(state.detailId);
+    return adj.entry;
   }
   function renderPcDetail(opts) {
     opts = opts || {};
@@ -6174,6 +6234,8 @@
     var t = ev.target;
     if (!t || !t.closest) return;
     if (handleCommentClick(ev)) return;
+    if (t.closest("#pcdPrevBtn") || t.closest("[data-pc-nav='prev']")) { pcDetailStep(-1); return; }
+    if (t.closest("#pcdNextBtn") || t.closest("[data-pc-nav='next']")) { pcDetailStep(1); return; }
     var pView = t.closest("[data-photo-view]");
     if (pView) {
       var eView = detailEntryById(state.detailId);
@@ -8496,17 +8558,22 @@
     $("#lockFpBtn").addEventListener("click", attemptUnlock);
     $("#lockUnlockBtn").addEventListener("click", attemptUnlock);
     $("#lockLaterBtn").addEventListener("click", function () { hideLock(); toast("잠금 화면 미리보기를 닫았어요", { icon: "lock" }); });
-    /* v1.2.7 — 상세가 열려 있을 때 키보드 ←/→ 로도 이전/다음 일기 이동(입력칸·다른 모달 위에서는 양보) */
+    /* v1.2.7 — 상세가 열려 있을 때 키보드 ←/→ 로도 이전/다음 일기 이동(입력칸·다른 모달 위에서는 양보)
+       v1.3.6 — PC 3단 우측 상세(#pcDetailPane)에서도 같은 ←/→ 이동 유지(댓글 입력칸·input/textarea 포커스 중에는 양보) */
     document.addEventListener("keydown", function (ev) {
       if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
       if (!$("#photoViewerRoot").hidden) { ev.preventDefault(); photoViewerStep(ev.key === "ArrowLeft" ? -1 : 1); return; }
       var dr = $("#detailRoot");
-      if (!dr || dr.hidden) return;
+      var modalOpen = !!(dr && !dr.hidden);
+      var pcOpen = !modalOpen && pc3Active() && state.view !== "backup" && !!state.detailId && !!detailEntryById(state.detailId) && !!(document.body && document.body.classList.contains("pc3-on"));
+      if (!modalOpen && !pcOpen) return;
       if (!$("#confirmRoot").hidden || !$("#composerRoot").hidden || !$("#trashRoot").hidden || !$("#aiRoot").hidden || !$("#pdfRoot").hidden) return;
+      if (pcOpen && (!$("#calJumpRoot").hidden || !$("#memPickRoot").hidden)) return;
       var ae = document.activeElement;
       if (ae && ae.closest && ae.closest("input, textarea, select, [contenteditable='true']")) return;
       ev.preventDefault();
-      detailStep(ev.key === "ArrowLeft" ? 1 : -1);
+      if (modalOpen) detailStep(ev.key === "ArrowLeft" ? 1 : -1);
+      else pcDetailStep(ev.key === "ArrowLeft" ? 1 : -1);
     });
     // ESC
     document.addEventListener("keydown", function (ev) {
@@ -8706,7 +8773,8 @@
     pc3Api: {
       mq: PC3_MQ, active: pc3Active,
       state: function () { var sc = $("#pcDetailScroll"); return { active: pc3Active(), detailId: state.detailId, paneId: pcPaneState.id, scrollTop: sc ? sc.scrollTop : null, scrollHeight: sc ? sc.scrollHeight : null, clientHeight: sc ? sc.clientHeight : null, modalHidden: !!($("#detailRoot") && $("#detailRoot").hidden) }; },
-      render: function () { renderPcDetail(); syncPcSelection(); }, select: function (id) { openDetail(id); }
+      render: function () { renderPcDetail(); syncPcSelection(); }, select: function (id) { openDetail(id); },
+      step: pcDetailStep, reveal: pcRevealSelection, nav: function () { return { detailId: state.detailId, prevDisabled: (function () { var b = $("#pcdPrevBtn"); return b ? b.disabled : null; })(), nextDisabled: (function () { var b = $("#pcdNextBtn"); return b ? b.disabled : null; })() }; }
     },
     // v1.1.1 진단 훅
     themeApi: { set: setTheme, resolved: resolvedTheme, current: function () { return state.prefs.theme; } },
