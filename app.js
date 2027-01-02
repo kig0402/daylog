@@ -1,5 +1,14 @@
 /* ============================================================
-   데이로그(DayLog) v1.3.3 — app.js
+   데이로그(DayLog) v1.3.4 — app.js
+   - v1.3.4 (asset — 웹 전용): R2 사진 동기화·재업로드 근본 수정
+       ① 미업로드 사진 자동 재업로드 큐(retryPendingR2Uploads) — data: 원본은 있는데 r2Key가 없는 사진을 로그인 + R2 연결 상태에서 순차 업로드
+          · 트리거: 로그인/앱 시작 직후 · online 복귀 · visibilitychange(전면 복귀·쿨다운) · 설정 [지금 올리기] · 동시 중복 업로드 잠금
+       ② R2 업로드 완료 즉시 Firestore 강제 푸시(cloudPushNow) + 일기 rev/updatedAt 갱신 — 디바운스(700ms) 대기 없이 r2Key를 바로 반영하고,
+          다른 기기가 같은 rev·updatedAt 때문에 r2Key 보강을 무시하던 문제 해결
+       ③ 설정 › 저장소: 이 기기 R2 상태(연결됨/미설정/오프라인/연결 실패) · '미업로드 사진 N장' · [지금 올리기] · 0장이면 '모든 사진이 R2에 동기화됨'
+       ④ 새 사진 R2 키에 사진 고유 id(pid) suffix — entry.id+'_'+idx 키가 사진 삭제·추가 후 다른 사진을 덮어쓰던 충돌 제거(기존 r2Key는 그대로 호환)
+       ⑤ pull 병합 무손실 강화 — localOnly 사진을 버리지 않고 자리표시자로 표시(다른 기기에만 있는 사진 · 그 기기에서 앱을 열면 R2로 자동 업로드)
+          · 로컬 원본(fullSrc/src)과 원격 r2Key를 병합 보존 · 같은 rev의 r2Key 보강도 반영 · placeholder 가 다른 기기에서 사라지지 않게 재전송
    - v1.3.3 (asset — 웹 전용): 작성/수정창 스크롤을 "브라우저 네이티브" 구조로 전면 교체 — JS 미러 측정·textarea 높이 계산·.comp-scroll scrollTop 보정을 전부 제거
        ① .composer-sheet / .comp-scroll 을 flex column 으로 두고 textarea 가 남은 높이를 차지하는 자체 스크롤 컨테이너(overflow-y:auto)
        ② 키보드가 올라오면(#composerRoot 가시 영역 맞춤 · .kb-open) 본문/위치에 포커스가 있을 때만 .kb-compact 로 메타·제목·태그·사진을 접어 textarea 가 헤더 아래 ~ 위치 칸 위를 전부 차지
@@ -97,7 +106,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.3.3";
+  var APP_VERSION = "1.3.4";
   var PC3_MQ = "(min-width: 1024px)"; // v1.3.0 — PC 3단 패널(1열 메뉴 · 2열 상세 목록 · 3열 인라인 상세) 적용 폭
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
@@ -738,7 +747,7 @@
     app: null, auth: null, db: null, user: null,
     status: "signed-out",   // signed-out | signing-in | syncing | synced | error | sdk-unavailable
     error: "", lastSyncAt: 0, lastPullAt: 0,
-    syncing: false, pulling: false, pushQueued: false, pushTimer: null,
+    syncing: false, pulling: false, pushQueued: false, pushTimer: null, pushWaiters: [],
     synced: {},             // uid -> { entryId: payloadHash }
     remote: {},             // entryId -> { rev, updatedAt, deletedAt }
     conflicts: 0, lastResult: null, pushSkippedEmpty: false, bulkRetries: 0, bulkBusy: false,
@@ -855,9 +864,10 @@
       if (!p || typeof p !== "object") return null;
       var o = {};
       if (p.r2Key) o.r2Key = String(p.r2Key);
+      if (p.pid) o.pid = String(p.pid).slice(0, 48);
       if (p.orig) o.ref = String(p.orig);
       if (!o.ref && !o.r2Key) {
-        if (typeof p.src === "string" && p.src.indexOf("data:") !== 0 && p.src.length < 600) o.src = p.src;
+        if (typeof p.src === "string" && p.src.length > 0 && p.src.indexOf("data:") !== 0 && p.src.length < 600) o.src = p.src;
         else o.localOnly = true; // 원본은 이 기기(IndexedDB)에만 있음
       }
       if (p.alt) o.alt = String(p.alt).slice(0, 200);
@@ -907,14 +917,22 @@
       if (typeof p === "string") { photos.push(p); return; }
       if (!p || typeof p !== "object") return;
       if (p.ref) { photos.push(p.ref); return; }
-      if (p.src) { photos.push({ src: p.src, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "" }); return; }
+      if (p.src) { photos.push({ src: p.src, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "", pid: p.pid ? String(p.pid) : "" }); return; }
       if (p.r2Key) {
         /* v1.2.9 — Day One ZIP 사진: thumb(400px)은 목록용 src(remoteThumb)로, dayoneMd5는 중복 연결 판별에 쓴다. */
         var rth = (typeof p.thumb === "string" && p.thumb.indexOf("data:image/") === 0) ? p.thumb : "";
         var rp = { r2Key: p.r2Key, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "" };
+        if (p.pid) rp.pid = String(p.pid);
         if (rth) { rp.src = rth; rp.remoteThumb = true; }
         if (p.dayoneMd5) { rp.dayoneMd5 = String(p.dayoneMd5).toLowerCase(); if (p.dayoneType) rp.dayoneType = String(p.dayoneType); }
         photos.push(rp); return;
+      }
+      /* v1.3.4 — 다른 기기에만 원본이 있는 사진(r2Key 없이 localOnly만 온 경우)을 버리지 않고 자리표시자로 보관한다.
+         데이터가 사라진 것처럼 보이지 않게 안내 문구를 보여 주고, 그 기기가 앱을 열면 R2로 자동 업로드되면 채워진다. */
+      if (p.localOnly) {
+        var lop = { localOnly: true, alt: p.alt || "사진", badge: p.badge || "", isAiIllustration: !!p.isAiIllustration, aiStyle: p.aiStyle || "" };
+        if (p.pid) lop.pid = String(p.pid);
+        photos.push(lop); return;
       }
       extraRefs++;
     });
@@ -929,6 +947,74 @@
   }
   function entryContentSignature(e) {
     return JSON.stringify([e.date, e.time, e.title, e.body, e.location, e.tags || [], e.weather || null, cloudPhotos(e.photos)]);
+  }
+  /* v1.3.4 — pull로 더 최신 원격 일기를 받을 때 사진 목록을 무손실로 합친다.
+     - 원격이 localOnly 자리표시자: 이 기기에 원본(data:/r2Key)이 있으면 이 기기 사진을 유지한다(원본 유실 방지).
+     - 원격에 r2Key: 이 기기의 1600px/400px 원본 데이터를 함께 보존하고, 다른 기기가 올린 r2Key를 채워 넣는다.
+     - 원격에 없는 이 기기의 미업로드 원본(데이터는 있는데 r2Key 없음)은 잃지 않도록 남긴다(다음 자동 재업로드 대상).
+     - 원격에서 지운 사진(r2Key가 있던 사진)은 그대로 삭제를 존중한다. */
+  function mergePulledPhotos(localEntry, re) {
+    var localPhotos = (localEntry && localEntry.photos) || [];
+    var remotePhotos = (re && re.photos) || [];
+    var used = {};
+    function findByPid(pid) {
+      if (!pid) return -1;
+      for (var i = 0; i < localPhotos.length; i++) {
+        var lp = localPhotos[i];
+        if (lp && typeof lp === "object" && lp.pid && String(lp.pid) === String(pid)) return i;
+      }
+      return -1;
+    }
+    function matchLocal(rp, idx) {
+      var byPid = findByPid(rp && rp.pid);
+      if (byPid >= 0 && !used[byPid]) return byPid;
+      var lp = localPhotos[idx];
+      if (!lp || typeof lp !== "object" || used[idx]) return -1;
+      if (rp && rp.r2Key && lp.r2Key && String(rp.r2Key) !== String(lp.r2Key)) return -1;
+      if (rp && rp.pid && lp.pid && String(rp.pid) !== String(lp.pid)) return -1;
+      return idx;
+    }
+    var merged = [];
+    remotePhotos.forEach(function (rp, idx) {
+      if (!rp || typeof rp !== "object") { merged.push(rp); return; }
+      var li = matchLocal(rp, idx);
+      if (li < 0) { merged.push(rp); return; }
+      used[li] = true;
+      var lp = localPhotos[li];
+      if (rp.localOnly) {
+        if (lp && (photoUploadSrc(lp) || lp.r2Key)) {
+          var kept = Object.assign({}, lp);
+          if (rp.pid && !kept.pid) kept.pid = rp.pid;
+          if (rp.alt && !kept.alt) kept.alt = rp.alt;
+          delete kept.localOnly;
+          merged.push(kept);
+          return;
+        }
+        merged.push(rp); return;
+      }
+      var out = Object.assign({}, rp);
+      if (lp && typeof lp === "object") {
+        var hasLocalData = !!photoUploadSrc(lp) || (typeof lp.src === "string" && lp.src.indexOf("data:image/") === 0);
+        if (hasLocalData) {
+          if (lp.src) out.src = lp.src;
+          if (lp.fullSrc) out.fullSrc = lp.fullSrc;
+          if (lp.w400 != null && out.w400 == null) out.w400 = lp.w400;
+          if (lp.w1600 != null && out.w1600 == null) out.w1600 = lp.w1600;
+          delete out.localOnly;
+        }
+        if (!out.r2Key && lp.r2Key) out.r2Key = lp.r2Key;
+        if (!out.pid && lp.pid) out.pid = lp.pid;
+        if (!out.src && lp.src) out.src = lp.src;
+        if (!out.fullSrc && lp.fullSrc) out.fullSrc = lp.fullSrc;
+        if (out.remoteThumb && hasLocalData && lp.src && !lp.remoteThumb) delete out.remoteThumb;
+      }
+      merged.push(out);
+    });
+    localPhotos.forEach(function (lp, idx) {
+      if (used[idx]) return;
+      if (lp && typeof lp === "object" && !lp.r2Key && !lp.localOnly && photoUploadSrc(lp)) merged.push(lp);
+    });
+    return merged;
   }
   function snapshotOfEntry(e, extra) {
     return Object.assign({
@@ -976,6 +1062,8 @@
       /* v1.2.3 — 앱 시작·로그인 복원·Firestore 자동 연결 성공은 조용히 처리한다(성공 토스트 0건).
          설정에서 [지금 동기화]를 직접 누른 결과 토스트와 오류·실패 경고는 그대로 둔다. */
       scheduleCloudPush();
+      /* v1.3.4 — 로그인/동기화 직후 미업로드 사진을 자동으로 다시 올린다 */
+      scheduleAutoR2Retry("login");
     }).catch(function (e) {
       cloud.status = "error"; cloud.error = (e && e.message) || String(e); refreshAccountUI();
     });
@@ -1079,11 +1167,19 @@
         if (localEntry) {
           var localRev = Number(localEntry.rev) || 0;
           var remoteNewer = remoteRev > localRev || (remoteRev === localRev && String(rd.updatedAt || "") > String(localEntry.updatedAt || ""));
+          /* v1.3.4 — rev·updatedAt이 같아도 내용이 다르면(다른 기기에서 r2Key만 보강해 올린 경우 등) 원격을 반영한다.
+             실제 충돌(rev가 더 높은 수정)이 아니므로 충돌 리비전·토스트는 만들지 않는다. */
+          var sameRevEnrich = false;
+          if (!remoteNewer && remoteRev === localRev && String(rd.updatedAt || "") === String(localEntry.updatedAt || "") &&
+              entryContentSignature(localEntry) !== entryContentSignature(re)) {
+            sameRevEnrich = true; remoteNewer = true;
+          }
           if (remoteNewer) {
-            if (entryContentSignature(localEntry) !== entryContentSignature(re)) {
+            if (!sameRevEnrich && entryContentSignature(localEntry) !== entryContentSignature(re)) {
               pushRevisionSnapshot(id, snapshotOfEntry(localEntry, { savedAt: localEntry.updatedAt || nowIso, conflict: true, note: "원격 최신 버전으로 갱신하며 로컬 버전을 충돌 리비전으로 보관" }));
               conflictSnaps++;
             }
+            re.photos = mergePulledPhotos(localEntry, re);
             re.baseRev = remoteRev; re.rev = remoteRev;
             if (isDeleted) {
               if (loc.where === "entries") state.entries.splice(loc.idx, 1);
@@ -1165,12 +1261,22 @@
     if (cloud.pushTimer) clearTimeout(cloud.pushTimer);
     cloud.pushTimer = setTimeout(function () { cloud.pushTimer = null; cloudPush(); }, typeof delay === "number" ? delay : 700);
   }
+  /* v1.3.4 — R2 업로드 완료처럼 즉시 Firestore에 반영해야 하는 변경을 700ms 디바운스 없이 바로 푸시한다.
+     이미 푸시 중이면 뒤이어 한 번 더 푸시하고, 그 결과까지 기다릴 수 있게 waiter로 연결한다. */
+  function cloudPushNow() {
+    if (cloud.pushTimer) { clearTimeout(cloud.pushTimer); cloud.pushTimer = null; }
+    return cloudPush();
+  }
   function cloudPush() {
     if (!cloud.user || !cloud.db) return Promise.resolve({ ok: false, reason: "no-user" });
     var uid = cloud.user.uid;
     if (state.scope !== "real:" + uid) return Promise.resolve({ ok: false, reason: "scope" });
     if (cloud.bulkBusy) return Promise.resolve({ ok: false, reason: "bulk-busy" });
-    if (cloud.syncing) { cloud.pushQueued = true; return Promise.resolve({ ok: false, reason: "busy" }); }
+    if (cloud.syncing) {
+      cloud.pushQueued = true;
+      if (cloud.pushTimer) { clearTimeout(cloud.pushTimer); cloud.pushTimer = null; }
+      return new Promise(function (resolve) { (cloud.pushWaiters = cloud.pushWaiters || []).push(resolve); });
+    }
     var pendingDel = cloudPendingDeletes(uid);
     /* 안전 가드: 빈 로컬 상태는 원격 문서를 절대 덮어쓰거나 삭제하지 않는다. */
     if (state.entries.length === 0 && state.trash.length === 0 && pendingDel.length === 0) {
@@ -1265,7 +1371,18 @@
     }).then(function (r) {
       cloud.syncing = false;
       refreshAccountUI();
-      if (cloud.pushQueued) { cloud.pushQueued = false; scheduleCloudPush(400); }
+      if (cloud.pushQueued) {
+        cloud.pushQueued = false;
+        if (cloud.pushWaiters && cloud.pushWaiters.length) {
+          var ws = cloud.pushWaiters; cloud.pushWaiters = [];
+          cloudPush().then(function (r2) { ws.forEach(function (fn) { try { fn(r2); } catch (e) {} }); });
+        } else {
+          scheduleCloudPush(400);
+        }
+      } else if (cloud.pushWaiters && cloud.pushWaiters.length) {
+        var ws2 = cloud.pushWaiters; cloud.pushWaiters = [];
+        ws2.forEach(function (fn) { try { fn(r); } catch (e) {} });
+      }
       return r;
     });
     return chain;
@@ -1354,21 +1471,39 @@
   }
 
   /* ---------- 사진 ---------- */
+  /* v1.3.4 — 사진 고유 id(pid)와 업로드 원본 판별. 새 업로드 키는 entry.id + "_" + pid 로 만들어
+     삭제·추가 후에도 다른 사진의 R2 키를 덮어쓰지 않는다(기존 r2Key는 그대로 호환). */
+  function isDataUrl(s) { return typeof s === "string" && s.indexOf("data:") === 0; }
+  function photoUploadSrc(p) {
+    if (!p || typeof p !== "object" || p.localOnly) return "";
+    return isDataUrl(p.fullSrc) ? p.fullSrc : (isDataUrl(p.src) ? p.src : "");
+  }
+  var photoPidSeq = 0;
+  function newPhotoId() {
+    photoPidSeq++;
+    return "p" + Date.now().toString(36) + photoPidSeq.toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+  function ensurePhotoPid(p) {
+    if (!p.pid) p.pid = newPhotoId();
+    return String(p.pid);
+  }
   /* v1.1.6 — 사진 객체를 정규화: 400px 썸네일(src) · 1600px 본문용(fullSrc) · R2 키(r2Key).
-     예전에는 src만 있는 사진만 사진으로 쳤으나, 이제 r2Key만 있는 사진(다른 기기·캐시 삭제)도 사진으로 센다. */
+     예전에는 src만 있는 사진만 사진으로 쳤으나, 이제 r2Key만 있는 사진(다른 기기·캐시 삭제)과
+     v1.3.4 localOnly 자리표시자(다른 기기에만 원본이 있음)도 사진으로 센다. */
   function photoSourceInfo(p) {
     if (typeof p === "string") {
       var m = PHOTOS[p];
-      return m ? { src: m.src, fullSrc: "", r2Key: "", alt: m.alt || "사진", isAiIllustration: false, remoteThumb: false } : null;
+      return m ? { src: m.src, fullSrc: "", r2Key: "", alt: m.alt || "사진", isAiIllustration: false, remoteThumb: false, localOnly: false, pid: "" } : null;
     }
     if (!p || typeof p !== "object") return null;
     var src = typeof p.src === "string" ? p.src : "";
     var fullSrc = typeof p.fullSrc === "string" ? p.fullSrc : "";
     var r2Key = typeof p.r2Key === "string" ? p.r2Key : "";
-    if (!src && !fullSrc && !r2Key) return null;
+    var placeholder = !!(p.localOnly && !src && !fullSrc && !r2Key);
+    if (!src && !fullSrc && !r2Key && !placeholder) return null;
     /* v1.2.9 — 다른 기기에서 Firestore로 받은 Day One 사진: src는 400px 썸네일(thumb), 원본은 R2 1600px.
        목록은 썸네일을 바로 쓰고, 상세(hi)는 R2에서 1600px를 불러온다(remoteThumb). */
-    return { src: src, fullSrc: fullSrc, r2Key: r2Key, alt: p.alt || "사진", isAiIllustration: !!p.isAiIllustration, remoteThumb: !!p.remoteThumb };
+    return { src: src, fullSrc: fullSrc, r2Key: r2Key, alt: p.alt || "사진", isAiIllustration: !!p.isAiIllustration, remoteThumb: !!p.remoteThumb, localOnly: placeholder, pid: p.pid ? String(p.pid) : "" };
   }
   function resolvePhoto(p) { return photoSourceInfo(p); }
   function entryPhotos(e) { return (e.photos || []).map(resolvePhoto).filter(Boolean); }
@@ -1418,6 +1553,14 @@
     var alt = esc(opts.alt != null ? opts.alt : ((ph && ph.alt) || "사진"));
     var extra = (opts.loading ? ' loading="' + opts.loading + '"' : "") + (opts.decoding === "async" ? ' decoding="async"' : "") + (opts.style ? ' style="' + opts.style + '"' : "");
     if (!ph) return "";
+    /* v1.3.4 — 다른 기기에만 원본이 있는 localOnly 사진: 빈 화면 대신 안내 자리표시자 */
+    if (ph.localOnly) {
+      var loCls = ("lo-photo " + (opts.hi ? "is-detail" : "is-thumb") + (cls ? " " + cls : "")).trim();
+      var loStyle = opts.style ? ' style="' + opts.style + '"' : "";
+      var loLabel = "다른 기기에만 있는 사진 · 그 기기에서 앱을 열면 R2로 자동 업로드";
+      return '<span class="' + esc(loCls) + '" role="img" aria-label="' + esc(loLabel) + '" data-localonly="1"' + loStyle + '>' + icon("cloud") +
+        '<span class="lo-txt"><b>다른 기기에만 있는 사진</b>' + (opts.hi ? '<small>그 기기에서 앱을 열면 R2로 자동 업로드</small>' : '') + '</span></span>';
+    }
     /* v1.2.9 — remoteThumb(다른 기기에서 받은 400px 썸네일)은 상세(hi)에서 쓰지 않고 R2 1600px를 불러온다. */
     var hiOnlySkipSrc = !!opts.hi && ph.remoteThumb && !!ph.r2Key;
     var local = opts.hi ? (ph.fullSrc || (hiOnlySkipSrc ? "" : ph.src) || "") : (ph.src || ph.fullSrc || "");
@@ -2115,7 +2258,8 @@
     /* Android 하드웨어/제스처 뒤로가기(popstate)는 v1.1.5 통합 히스토리 가드(onNavPopstate · initNavGuard)가 처리한다 */
     /* 앱 전환·탭 숨김·페이지 이탈 시에도 작성 글을 즉시 자동 저장 */
     document.addEventListener("visibilitychange", function () {
-      if (document.hidden && state.editor) flushComposerOnExit("visibilitychange");
+      if (document.hidden) { if (state.editor) flushComposerOnExit("visibilitychange"); return; }
+      if (cloud.user) scheduleAutoR2Retry("visible");
     });
     window.addEventListener("pagehide", function () { if (state.editor) flushComposerOnExit("pagehide"); });
   }
@@ -3952,6 +4096,7 @@
       '<span class="chip ' + (r2Ready ? "chip-ok" : "chip-warn") + '">' + (r2Ready ? "연결됨" : "미설정") + '</span></div>' +
       '<div class="r2-chips"><span class="chip chip-line">10GB 무료</span><span class="chip chip-line">전송료 0원</span><span class="chip chip-line">비공개 버킷</span></div>' +
       '<div class="r2-usage" id="r2Usage">' + r2UsageInnerHtml() + "</div>" +
+      '<div class="r2-usage r2-sync" id="r2SyncBox">' + r2SyncBoxInnerHtml() + "</div>" +
       '<div class="r2-rows">' +
       '<div class="r2-row">' + icon("database") + '<div><b>글 — Firestore</b><span id="storageModeText">' + esc(firestoreStorageText()) + "</span></div></div>" +
       '<div class="r2-row">' + icon("image") + "<div><b>사진 — Cloudflare R2</b><span>고른 사진은 자동으로 줄여서 보관해요</span></div></div>" +
@@ -4103,49 +4248,246 @@
       return { ok: false, error: cloud.r2Error };
     });
   }
+  /* ============================================================
+     v1.3.4 — R2 미업로드 사진 자동 재업로드 큐 · 즉시 Firestore 푸시
+     - data: 원본(fullSrc/src)은 있는데 r2Key가 없는 사진을 로그인 + R2 연결 상태에서 순차 업로드한다.
+     - 트리거: 로그인/앱 시작 직후 · online 복귀 · visibilitychange(쿨다운) · [지금 올리기]
+     - 모든 업로드는 단일 잠금(withR2UploadLock)으로 직렬화해 같은 사진을 동시에 두 번 올리지 않는다.
+     - 업로드 성공 시 일기 rev/updatedAt을 올리고 persistNow() + cloudPushNow()로 r2Key를 지연 없이 Firestore에 반영한다.
+     ============================================================ */
+  var r2UploadLock = { chain: Promise.resolve() };
+  function withR2UploadLock(fn) {
+    var run = r2UploadLock.chain.then(function () { return Promise.resolve().then(fn); });
+    r2UploadLock.chain = run.then(function () {}, function () {});
+    return run;
+  }
+  var r2Retry = { inflight: null, lastAt: 0, lastFailAt: 0, lastResult: null };
+  var R2_RETRY_COOLDOWN_MS = 8000;
+  function pendingR2PhotosList() {
+    var out = [];
+    if (state.scope !== cloudRealScope()) return out;
+    state.entries.forEach(function (e) {
+      if (!e || isSampleEntry(e)) return;
+      (e.photos || []).forEach(function (p, idx) {
+        if (p && typeof p === "object" && !p.r2Key && photoUploadSrc(p)) out.push({ entryId: e.id, pid: p.pid ? String(p.pid) : "", idx: idx });
+      });
+    });
+    return out;
+  }
+  function pendingR2PhotosCount() { return pendingR2PhotosList().length; }
+  function r2SyncState() {
+    var r2 = window.DayLogR2;
+    var configured = !!(r2 && r2.isConfigured());
+    var loggedIn = !!(cloud.user && state.scope === cloudRealScope());
+    var online = !(typeof navigator !== "undefined" && navigator.onLine === false);
+    var status = !configured ? "unconfigured" : !online ? "offline" : (cloud.r2Status === "error" ? "error" : "ok");
+    var label = status === "unconfigured" ? "미설정" : status === "offline" ? "오프라인" : status === "error" ? "연결 실패" : "연결됨";
+    return { configured: configured, loggedIn: loggedIn, online: online, status: status, label: label };
+  }
+  function r2SyncBoxInnerHtml() {
+    var st = r2SyncState();
+    var n = pendingR2PhotosCount();
+    var busy = !!r2Retry.inflight;
+    var canGo = st.configured && st.loggedIn && st.online && n > 0 && !busy;
+    var pendingTxt = n > 0 ? ("미업로드 사진 " + n + "장") : "모든 사진이 R2에 동기화됨";
+    var why = "";
+    if (n > 0) {
+      if (!st.configured) why = " · R2 미설정";
+      else if (!st.loggedIn) why = " · 로그인 필요";
+      else if (!st.online) why = " · 오프라인";
+      else if (busy) why = " · 올리는 중…";
+    }
+    return '<div class="r2-sync-top">' +
+      '<div class="r2-sync-title"><b>이 기기 R2 상태</b><span class="r2-sync-state" id="r2SyncState" data-state="' + esc(st.status) + '">' + esc(st.label) + '</span></div>' +
+      '<button type="button" class="btn btn-primary btn-xs" id="r2PendingUploadBtn"' + (canGo ? "" : " disabled") + ' aria-label="미업로드 사진 지금 올리기">' + icon("upload") + '지금 올리기</button></div>' +
+      '<div class="r2-sync-pending" id="r2PendingCount">' + icon("image") + '<span><b>' + esc(pendingTxt) + '</b>' + esc(why) + '</span></div>' +
+      '<div class="r2-sync-note">다른 기기에만 있는 사진은 그 기기에서 데이로그를 열면 자동으로 R2에 올라가요.</div>';
+  }
+  function patchR2SyncDom() {
+    var el = $("#r2SyncBox");
+    if (el) el.innerHTML = r2SyncBoxInnerHtml();
+  }
+  function resolveCurrentPhotoForUpload(entryId, photo, pid) {
+    var e = state.entries.find(function (x) { return x.id === entryId; });
+    if (!e) return null;
+    var arr = e.photos || [];
+    if (arr.indexOf(photo) >= 0) return { entry: e, photo: photo };
+    if (pid) {
+      for (var i = 0; i < arr.length; i++) {
+        var q = arr[i];
+        if (q && typeof q === "object" && !q.localOnly && q.pid && String(q.pid) === String(pid)) return { entry: e, photo: q };
+      }
+    }
+    return null;
+  }
+  function uploadR2PhotoObject(r2, idToken, entryId, photo) {
+    var uploadSrc = photoUploadSrc(photo);
+    if (!uploadSrc) return Promise.reject(new Error("no-src"));
+    var pid = ensurePhotoPid(photo);
+    /* v1.3.4 — 키 충돌 방지: entry.id + "_" + pid (기존 entry.id + "_" + idx 키를 덮어쓰지 않는다) */
+    var key = r2.keyForPhoto(cloud.user.uid, String(entryId || "entry") + "_" + pid, "1600");
+    return fetch(uploadSrc).then(function (r) { return r.blob(); }).then(function (blob) {
+      if (!blob || !blob.size) throw new Error("empty-blob");
+      return r2.uploadBlob({ idToken: idToken, key: key, blob: blob, contentType: "image/webp" }).then(function (res) {
+        var outKey = (res && res.key) || key;
+        var stamp = new Date().toISOString();
+        photo.r2Key = outKey; photo.pid = pid; photo.r2UploadedAt = stamp; photo.r2Bytes = blob.size;
+        delete photo.localOnly;
+        var cur = resolveCurrentPhotoForUpload(entryId, photo, pid);
+        if (cur && cur.photo !== photo) {
+          cur.photo.r2Key = outKey; cur.photo.pid = pid; cur.photo.r2UploadedAt = stamp; cur.photo.r2Bytes = blob.size;
+          delete cur.photo.localOnly;
+        }
+        return { ok: true, key: outKey, bytes: blob.size, entry: cur ? cur.entry : null };
+      });
+    });
+  }
+  function bumpEntriesAfterR2Upload(touched) {
+    var list = [];
+    Object.keys(touched || {}).forEach(function (id) {
+      var e = state.entries.find(function (x) { return x.id === id; });
+      if (!e) return;
+      e.rev = (Number(e.rev) || 1) + 1;
+      e.updatedAt = new Date().toISOString();
+      list.push(e);
+    });
+    return list;
+  }
+  function pushR2ChangesNow() {
+    return Promise.resolve(persistNow()).catch(function () {}).then(function () { return cloudPushNow(); }).catch(function () { return { ok: false }; });
+  }
+  function resolvePendingR2Task(task) {
+    var e = state.entries.find(function (x) { return x.id === task.entryId; });
+    if (!e) return null;
+    var arr = e.photos || [];
+    var p = null;
+    if (task.pid) p = arr.find(function (x) { return x && typeof x === "object" && x.pid && String(x.pid) === task.pid; });
+    if (!p && task.idx >= 0 && arr[task.idx] && typeof arr[task.idx] === "object") {
+      var cand = arr[task.idx];
+      if (!task.pid || !cand.pid || String(cand.pid) === task.pid) p = cand;
+    }
+    if (!p || p.r2Key || p.localOnly || !photoUploadSrc(p)) return null;
+    return { entry: e, photo: p };
+  }
   /* 사진을 R2로 올릴 수 있으면 올린다(로그인 + Worker URL 설정 + Firebase ID 토큰). 실패해도 로컬 원본은 그대로 둔다.
      v1.1.6 — 업로드 원본은 반드시 1600px 본문용(fullSrc) 우선, 없을 때만 400px src 폴백.
-     실제로 업로드가 실행됐을 때만 성공/실패 토스트를 띄우고, 이미 올라간 사진(0장)·미설정·미로그인은 조용히 넘어간다. */
+     v1.3.4 — 완료 시 rev/updatedAt 갱신 + persistNow() + cloudPushNow() 로 r2Key를 지연 없이 Firestore에 반영. */
   function queueR2PhotoUpload(entry) {
     var r2 = window.DayLogR2;
     if (!r2 || !r2.isConfigured() || !cloud.user || !cloud.auth || !entry) return Promise.resolve({ ok: false, skipped: true });
     if (state.scope !== cloudRealScope()) return Promise.resolve({ ok: false, skipped: true });
-    var isDataUrl = function (s) { return typeof s === "string" && s.indexOf("data:") === 0; };
-    var uploadSrcOf = function (p) { return isDataUrl(p.fullSrc) ? p.fullSrc : (isDataUrl(p.src) ? p.src : ""); };
-    var photos = [];
-    (entry.photos || []).forEach(function (p, pos) { if (p && typeof p === "object" && uploadSrcOf(p) && !p.r2Key) photos.push({ p: p, pos: pos }); });
-    if (!photos.length) return Promise.resolve({ ok: true, uploaded: 0, failed: 0 });
-    var cu = cloud.auth.currentUser;
-    var tokenP = cu && typeof cu.getIdToken === "function" ? cu.getIdToken() : null;
-    var failToast = function (n) { toast("R2 업로드 실패 (" + n + "건) · 기기에는 저장됨", { icon: "info", type: "warn" }); };
-    return Promise.resolve(tokenP).then(function (idToken) {
-      if (!idToken) return { ok: false, skipped: true, uploaded: 0, failed: 0 };
-      var uploaded = 0, failed = 0;
-      var chain = Promise.resolve();
-      photos.forEach(function (item) {
-        var p = item.p, idx = item.pos;
-        chain = chain.then(function () {
-          var uploadSrc = uploadSrcOf(p);
-          return fetch(uploadSrc).then(function (r) { return r.blob(); }).then(function (blob) {
-            if (!blob || !blob.size) throw new Error("empty-blob");
-            var key = r2.keyForPhoto(cloud.user.uid, entry.id + "_" + idx, "1600");
-            return r2.uploadBlob({ idToken: idToken, key: key, blob: blob, contentType: "image/webp" }).then(function (res) {
-              p.r2Key = res.key; p.r2UploadedAt = new Date().toISOString(); p.r2Bytes = blob.size; uploaded++;
-            });
-          }).catch(function () { failed++; return null; });
+    var entryId = entry.id;
+    return withR2UploadLock(function () {
+      var e = state.entries.find(function (x) { return x.id === entryId; }) || entry;
+      var photos = [];
+      (e.photos || []).forEach(function (p) { if (p && typeof p === "object" && photoUploadSrc(p) && !p.r2Key) photos.push(p); });
+      if (!photos.length) return { ok: true, uploaded: 0, failed: 0 };
+      var cu = cloud.auth.currentUser;
+      var tokenP = cu && typeof cu.getIdToken === "function" ? cu.getIdToken() : null;
+      var failToast = function (n) { toast("R2 업로드 실패 (" + n + "건) · 기기에는 저장됨", { icon: "info", type: "warn" }); };
+      return Promise.resolve(tokenP).then(function (idToken) {
+        if (!idToken) return { ok: false, skipped: true, uploaded: 0, failed: 0 };
+        var uploaded = 0, failed = 0, touched = {};
+        var chain = Promise.resolve();
+        photos.forEach(function (p) {
+          chain = chain.then(function () {
+            return uploadR2PhotoObject(r2, idToken, entryId, p).then(function (res) {
+              uploaded++;
+              if (res && res.entry) touched[res.entry.id] = res.entry;
+            }, function () { failed++; return null; });
+          });
         });
+        return chain.then(function () {
+          bumpEntriesAfterR2Upload(touched);
+          var pushP = uploaded > 0 ? pushR2ChangesNow() : Promise.resolve();
+          return pushP.then(function () {
+            if (uploaded > 0) { onR2StatsDataChanged(); patchR2SyncDom(); } // v1.1.8 — 실제 R2 사용량 캐시 무효화(다음 조회에 반영)
+            if (failed > 0) failToast(failed);
+            else if (uploaded > 0) toast("사진 " + uploaded + "장 R2 업로드 완료!", { icon: "cloud", type: "ok" });
+            return { ok: failed === 0 && uploaded > 0, uploaded: uploaded, failed: failed };
+          });
+        });
+      }).catch(function () {
+        failToast(photos.length);
+        return { ok: false, uploaded: 0, failed: photos.length };
       });
-      return chain.then(function () {
-        if (uploaded) persistAll();
-        if (uploaded > 0) onR2StatsDataChanged(); // v1.1.8 — 실제 R2 사용량 캐시 무효화(다음 조회에 반영)
-        if (failed > 0) failToast(failed);
-        else if (uploaded > 0) toast("사진 " + uploaded + "장 R2 업로드 완료!", { icon: "cloud", type: "ok" });
-        return { ok: failed === 0 && uploaded > 0, uploaded: uploaded, failed: failed };
-      });
-    }).catch(function () {
-      failToast(photos.length);
-      return { ok: false, uploaded: 0, failed: photos.length };
     });
+  }
+  /* v1.3.4 — 미업로드 사진 자동 재업로드. 성공 시 즉시 Firestore 푸시까지 기다렸다가 결과를 돌려준다. */
+  function retryPendingR2Uploads(opts) {
+    opts = opts || {};
+    if (r2Retry.inflight) return r2Retry.inflight;
+    r2Retry.lastAt = Date.now();
+    var p = withR2UploadLock(function () {
+      var r2 = window.DayLogR2;
+      var tasks = pendingR2PhotosList();
+      if (!tasks.length) return { ok: true, uploaded: 0, failed: 0, pending: 0, skipped: "none" };
+      if (!r2 || !r2.isConfigured() || !cloud.user || !cloud.auth || state.scope !== cloudRealScope()) {
+        return { ok: false, uploaded: 0, failed: 0, pending: tasks.length, skipped: "not-ready" };
+      }
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        return { ok: false, uploaded: 0, failed: 0, pending: tasks.length, skipped: "offline" };
+      }
+      var cu = cloud.auth.currentUser;
+      var tokenP = cu && typeof cu.getIdToken === "function" ? cu.getIdToken() : null;
+      return Promise.resolve(tokenP).then(function (idToken) {
+        if (!idToken) return { ok: false, uploaded: 0, failed: 0, pending: tasks.length, skipped: "no-token" };
+        var uploaded = 0, failed = 0, touched = {};
+        var chain = Promise.resolve();
+        tasks.forEach(function (task) {
+          chain = chain.then(function () {
+            var cur = resolvePendingR2Task(task);
+            if (!cur) return null;
+            return uploadR2PhotoObject(r2, idToken, cur.entry.id, cur.photo).then(function (res) {
+              uploaded++;
+              if (res && res.entry) touched[res.entry.id] = res.entry;
+            }, function () { failed++; return null; });
+          });
+        });
+        return chain.then(function () {
+          bumpEntriesAfterR2Upload(touched);
+          var pushP = uploaded > 0 ? pushR2ChangesNow() : Promise.resolve();
+          return pushP.then(function () {
+            var out = { ok: failed === 0, uploaded: uploaded, failed: failed, pending: Math.max(0, tasks.length - uploaded) };
+            r2Retry.lastResult = out;
+            if (uploaded > 0) onR2StatsDataChanged();
+            patchR2SyncDom();
+            if (uploaded > 0) toast("미업로드 사진 " + uploaded + "장 R2 업로드 완료!", { icon: "cloud", type: "ok" });
+            if (failed > 0) toast("R2 업로드 실패 (" + failed + "건) · 기기에는 저장됨 · 나중에 다시 시도해요", { icon: "info", type: "warn" });
+            return out;
+          });
+        });
+      }).catch(function () {
+        var out = { ok: false, uploaded: 0, failed: tasks.length, pending: tasks.length };
+        r2Retry.lastResult = out; r2Retry.lastFailAt = Date.now();
+        patchR2SyncDom();
+        toast("R2 업로드 실패 (" + tasks.length + "건) · 기기에는 저장됨 · 나중에 다시 시도해요", { icon: "info", type: "warn" });
+        return out;
+      });
+    });
+    r2Retry.inflight = p;
+    patchR2SyncDom();
+    var clear = function () { if (r2Retry.inflight === p) r2Retry.inflight = null; patchR2SyncDom(); };
+    p.then(clear, clear);
+    return p;
+  }
+  function scheduleAutoR2Retry(source) {
+    if (!window.DayLogR2 || !window.DayLogR2.isConfigured() || !cloud.user || !cloud.auth) return;
+    if (state.scope !== cloudRealScope()) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (r2Retry.inflight) return;
+    if (!pendingR2PhotosCount()) return;
+    if (source === "visible" && (Date.now() - r2Retry.lastAt) < R2_RETRY_COOLDOWN_MS) return;
+    retryPendingR2Uploads({ source: source });
+  }
+  function manualUploadPendingR2() {
+    var n = pendingR2PhotosCount();
+    if (!n) { toast("모든 사진이 R2에 동기화됐어요", { icon: "cloud", type: "ok" }); patchR2SyncDom(); return Promise.resolve({ ok: true, uploaded: 0, pending: 0 }); }
+    var st = r2SyncState();
+    if (!st.configured) { toast("R2 Worker URL을 먼저 연결해 주세요", { type: "warn", icon: "info" }); return Promise.resolve({ ok: false, skipped: "not-configured" }); }
+    if (!st.loggedIn) { toast("먼저 하루투두 계정으로 로그인해 주세요", { type: "warn", icon: "info" }); return Promise.resolve({ ok: false, skipped: "not-logged-in" }); }
+    if (!st.online) { toast("오프라인이에요 · 연결되면 자동으로 다시 올려요", { type: "warn", icon: "info" }); return Promise.resolve({ ok: false, skipped: "offline" }); }
+    return retryPendingR2Uploads({ source: "manual", force: true });
   }
 
   /* ---------- v1.1.7: 휴지통 영구 삭제 시 R2 사진 함께 완전 삭제 ----------
@@ -4246,6 +4588,7 @@
     var raw = (entry && entry.photos || [])[idx];
     var info = photoSourceInfo(raw);
     if (!info) { toast("저장할 사진을 찾지 못했어요", { icon: "info", type: "warn" }); return Promise.resolve(false); }
+    if (info.localOnly) { toast("다른 기기에만 있는 사진이에요 · 그 기기에서 앱을 열면 R2로 자동 업로드돼요", { icon: "cloud", type: "warn" }); return Promise.resolve(false); }
     var fname = "daylog_" + (entry.date || today) + "_" + (idx + 1) + ".webp";
     var r2 = window.DayLogR2;
     var canR2 = !!(info.r2Key && r2 && r2.isConfigured() && r2.validKey(info.r2Key) && r2PhotoAvailable());
@@ -5432,9 +5775,10 @@
       return '<button type="button" data-photo-view="' + (gi + 1) + '" aria-label="사진 원본 보기">' + photoImgHtml(x, { hi: true, alt: x.alt, decoding: "async", style: "width:100%;height:100%;object-fit:contain" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<span class="ai-badge ai-badge-gallery">AI 삽화</span>' : "") + '</button>';
     }).join("") + "</div>" : "";
     var rawPhotos = e.photos || [];
+    var localOnlyCount = ph.filter(function (x) { return x && x.localOnly; }).length;
     /* v1.1.6 — 사진마다 [고화질 저장] 버튼: R2 1600px(presignGet) → 로컬 fullSrc → src 순 폴백 */
     var saveBtns = [];
-    rawPhotos.forEach(function (p, i) { if (photoSourceInfo(p)) saveBtns.push({ idx: i }); });
+    rawPhotos.forEach(function (p, i) { var info = photoSourceInfo(p); if (info && !info.localOnly) saveBtns.push({ idx: i }); });
     var photoSaveBar = saveBtns.length
       ? '<div class="photo-save-bar" id="detailPhotoBar"><span class="psb-label">' + icon("image") + "사진 저장</span>" + saveBtns.map(function (s) {
           return '<button class="btn btn-outline btn-xs photo-save-btn" type="button" data-photo-save="' + s.idx + '">' + icon("download") + "고화질 저장" + (saveBtns.length > 1 ? " " + (s.idx + 1) : "") + "</button>";
@@ -5450,6 +5794,8 @@
     /* v1.2.9 — Day One 사진 참조가 남아 있으면(ZIP에 없었거나 아직 연결 전) 안내 */
     var refNote = (e.photoRefs > 0 && ph.length === 0) ? '<div class="detail-photo-note">' + icon("image") + "<span>Day One 사진 참조 " + e.photoRefs + "개 — ZIP 백업의 photos 폴더와 함께 가져오면 원본이 연결돼요. 지금은 참조만 보관하고 있어요.</span></div>"
       : (e.photoRefs > 0 ? '<div class="detail-photo-note">' + icon("image") + "<span>Day One 사진 참조 " + e.photoRefs + "개 — 아직 연결되지 않았어요. 같은 ZIP 백업을 다시 고르면 이어서 연결돼요.</span></div>" : "");
+    /* v1.3.4 — 다른 기기에만 있는 사진(localOnly) 안내 */
+    var localOnlyNote = localOnlyCount ? '<div class="detail-photo-note lo-note" id="detailLocalOnlyNote">' + icon("cloud") + "<span>다른 기기에만 있는 사진 " + localOnlyCount + "장 — 그 기기에서 데이로그를 열면 R2로 자동 업로드돼 이 기기에서도 보여요.</span></div>" : "";
     var revs = state.revs[e.id] || [];
     var revBox = revs.length ? '<div class="rev-box"><div class="rb-ic">' + icon("history") + '</div><div class="rb-text"><b>이전 버전 ' + revs.length + "개 보관 중</b>마지막 수정 전 스냅샷 · " + esc(fmtStamp(revs[revs.length - 1].savedAt)) + '</div><button class="btn btn-outline btn-xs" type="button" id="detailRestoreRev">되돌리기</button></div>' : "";
     var srcLabel = e.source === "dayone" ? "Day One에서 가져옴" : "데이로그에서 작성";
@@ -5473,7 +5819,7 @@
       '<h2 class="detail-title">' + esc(e.title || "(제목 없음)") + "</h2>" +
       (metaChips ? '<div class="detail-meta">' + metaChips + "</div>" : "") +
       '<div class="detail-text">' + bodyHtml + "</div>" +
-      aiCreateRow + gallery + photoSaveBar + aiRemoveRow + refNote + memLink +
+      aiCreateRow + gallery + photoSaveBar + aiRemoveRow + refNote + localOnlyNote + memLink +
       '<div class="detail-info">' +
       '<div class="detail-info-row"><span class="di-l">' + icon("pencil") + '출처</span><span class="di-v">' + srcLabel + "</span></div>" +
       '<div class="detail-info-row"><span class="di-l">' + icon("timer") + '마지막 수정</span><span class="di-v">' + esc(fmtStamp(e.updatedAt || e.createdAt)) + "</span></div>" +
@@ -5648,6 +5994,7 @@
     $("#photoViewerPrev").style.display = photoViewer.photos.length > 1 ? "" : "none";
     $("#photoViewerNext").style.display = photoViewer.photos.length > 1 ? "" : "none";
     img.alt = ph.alt || "사진";
+    if (ph.localOnly) { img.src = R2_PLACEHOLDER_SRC; pvNote("다른 기기에만 있는 사진 · 그 기기에서 앱을 열면 R2로 자동 업로드돼요"); return; }
     var local = ph.fullSrc || ph.src || "";
     if (local) { img.src = local; pvNote(""); }
     else { img.src = R2_PLACEHOLDER_SRC; pvNote("고화질 사진 불러오는 중…"); }
@@ -5872,7 +6219,7 @@
       ed.tags = (e.tags || []).slice();
       ed.photos = (e.photos || []).map(function (p) {
         if (typeof p === "string") { var m = PHOTOS[p]; return m ? { src: m.src, alt: m.alt, badge: "", orig: p, local: true } : null; }
-        return (p && (p.src || p.fullSrc || p.r2Key)) ? Object.assign({}, p, { local: true }) : null;
+        return (p && (p.src || p.fullSrc || p.r2Key || p.localOnly)) ? Object.assign({}, p, { local: true }) : null;
       }).filter(Boolean);
       ed.refCount = e.photoRefs || 0;
       /* v1.1.1 — 이탈 시 변경 여부 비교용 원본 스냅샷 */
@@ -5886,7 +6233,7 @@
         ed.tags = dr.tags || [];
         ed.time = dr.time || ed.time;
         if (dr.date && opts.date == null) ed.date = dr.date;
-        ed.photos = (dr.photos || []).filter(function (p) { return p && (p.src || p.fullSrc || p.r2Key); });
+        ed.photos = (dr.photos || []).filter(function (p) { return p && (p.src || p.fullSrc || p.r2Key || p.localOnly); });
         ed.draftRestored = true;
       }
     }
@@ -6210,7 +6557,7 @@
       return '<div class="cp-item"><div class="cp-img">' + photoImgHtml(p, { alt: p.alt || "사진" }) +
         '<button class="cp-rm" type="button" data-rmphoto="' + i + '" aria-label="사진 빼기">' + icon("x") + "</button>" +
         (p.isAiIllustration ? '<span class="cp-badge ai">AI 삽화</span>' : (p.badge ? '<span class="cp-badge">' + esc(p.badge) + "</span>" : (p.orig ? '<span class="cp-badge">DayLog</span>' : ""))) + "</div>" +
-        '<div class="cp-meta">' + (p.metaTitle ? "<b>" + esc(p.metaTitle) + "</b>" : '<b>WebP 2벌</b>') + (p.metaSub ? esc(p.metaSub) : "400 · 1600px") + "</div></div>";
+        '<div class="cp-meta">' + (p.metaTitle ? "<b>" + esc(p.metaTitle) + "</b>" : (p.localOnly ? "<b>다른 기기 사진</b>" : '<b>WebP 2벌</b>')) + (p.metaSub ? esc(p.metaSub) : (p.localOnly ? "그 기기에서 앱을 열면 자동 업로드" : "400 · 1600px")) + "</div></div>";
     }).join("");
     var refNote = ed.refCount ? '<div class="cp-item"><div class="cp-img" style="display:grid;place-items:center;color:var(--text-3)">' + icon("image") + '</div><div class="cp-meta"><b>참조 ' + ed.refCount + "개</b>Day One</div></div>" : "";
     /* v1.2.3 — 상단 사진/AI 블록 제거 · 하단(위치·태그 아래) 슬림 1줄 액션 바:
@@ -6272,7 +6619,7 @@
             var kb1600 = Math.max(1, Math.round(out.b1600.size / 1024));
             var exifTxt = exifDate ? ("EXIF " + exifDate) : "EXIF 날짜 없음";
             ed.photos.push({
-              src: got.src400, fullSrc: got.src1600 || got.src400, alt: file.name || "내 사진", badge: "WebP 2벌",
+              src: got.src400, fullSrc: got.src1600 || got.src400, alt: file.name || "내 사진", badge: "WebP 2벌", pid: newPhotoId(),
               metaTitle: "400px · " + kb400 + "KB / 1600px · " + kb1600 + "KB",
               metaSub: exifTxt + " · " + (w0 + "×" + h0) + " → WebP",
               w400: out.b400.size, w1600: out.b1600.size
@@ -6438,12 +6785,19 @@
   function composerPhotosOut(ed) {
     return ed.photos.map(function (p) {
       if (p.orig) return p.orig;
-      if (!p.src && !p.fullSrc && !p.r2Key) return null;
+      if (!p.src && !p.fullSrc && !p.r2Key && !p.localOnly) return null;
       var o = { src: p.src || "", alt: p.alt || "사진", badge: p.badge || "", metaTitle: p.metaTitle || "", metaSub: p.metaSub || "" };
       /* v1.1.6 — 1600px 본문용(data URL)은 로컬(IndexedDB)에만 보관하고 R2 업로드 원본으로 쓴다.
-         Firestore 직렬화(cloudPhotos)에는 절대 포함되지 않는다(1MB 문서 한도 보호). */
+         Firestore 직렬화(cloudPhotos)에는 절대 포함되지 않는다(1MB 문서 한도 보호).
+         v1.3.4 — pid(사진 고유 id) · localOnly 자리표시자 · remoteThumb/Day One 메타를 편집 저장에서도 보존한다. */
       if (p.fullSrc) o.fullSrc = p.fullSrc;
       if (p.r2Key) o.r2Key = p.r2Key;
+      if (p.pid) o.pid = String(p.pid);
+      if (p.localOnly) o.localOnly = true;
+      if (p.remoteThumb) o.remoteThumb = true;
+      if (p.dayoneMd5) { o.dayoneMd5 = p.dayoneMd5; if (p.dayoneType) o.dayoneType = p.dayoneType; if (p.dayonePos != null) o.dayonePos = p.dayonePos; }
+      if (p.r2UploadedAt) o.r2UploadedAt = p.r2UploadedAt;
+      if (p.r2Bytes != null) o.r2Bytes = p.r2Bytes;
       if (p.w400 != null) o.w400 = p.w400;
       if (p.w1600 != null) o.w1600 = p.w1600;
       if (p.isAiIllustration) {
@@ -6863,7 +7217,7 @@
   function aiIllustrationPhoto(pair, styleId, mood) {
     var st = aiStyleOf(styleId);
     return {
-      src: pair.src400, fullSrc: pair.src1600 || pair.src400, alt: "AI 삽화", badge: "AI 삽화",
+      src: pair.src400, fullSrc: pair.src1600 || pair.src400, alt: "AI 삽화", badge: "AI 삽화", pid: newPhotoId(),
       metaTitle: "400px · " + pair.kb400 + "KB / 1600px · " + pair.kb1600 + "KB",
       metaSub: "AI 삽화 · " + st.label + (mood ? " · " + mood : "") + " · " + pair.w + "×" + pair.h + " → WebP",
       w400: pair.b400, w1600: pair.b1600,
@@ -7619,6 +7973,7 @@
         return;
       }
       if (t.closest("#r2StatsRefreshBtn")) { ensureR2Stats(true); return; }
+      if (t.closest("#r2PendingUploadBtn")) { manualUploadPendingR2(); return; }
       if (t.closest("#appRefreshBtn")) { refreshAppToLatest(); return; }
       if (t.closest("#r2TestBtn")) { r2TestConnection(); return; }
       if (t.closest("#lockPreviewBtn")) { showLock({ preview: true }); return; }
@@ -7928,7 +8283,9 @@
       fetchWeather(false);
       // Firebase 설정(로그인 세션 복원 포함). 오프라인이면 SDK를 못 불러도 앱은 그대로 동작한다.
       cloudInit();
-      window.addEventListener("online", function () { if (cloud.user) scheduleCloudPush(300); });
+      window.addEventListener("online", function () {
+        if (cloud.user) { scheduleCloudPush(300); scheduleAutoR2Retry("online"); }
+      });
     }).catch(function (err) {
       // IndexedDB를 못 여는 특이 환경에서도 샘플 데이터로 최소한 열리게(방어)
       try { state.entries = deepCopy(SAMPLE.entries); state.trash = []; state.revs = {}; applyTheme(); applyFontScale(); bindStatic(); renderAll(); syncViewBodyClass(state.view || "list"); } catch (e) {}
@@ -8013,7 +8370,9 @@
     cloud: cloud,
     storage: { flushNow: persistNow, switchScope: switchScope, loadScope: idbLoadScope },
     cloudApi: { push: cloudPush, pull: pullFromCloud, syncNow: manualCloudSync, bulkUpload: cloudBulkUpload, pendingDeletes: cloudPendingDeletes, queueDelete: cloudQueueDelete, writeMeta: writeCloudMeta },
-    r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload, deletePhotos: deleteR2PhotosForKeys },
+    r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload, deletePhotos: deleteR2PhotosForKeys,
+      retryPending: retryPendingR2Uploads, pendingList: pendingR2PhotosList, pendingCount: pendingR2PhotosCount,
+      manualUpload: manualUploadPendingR2, syncState: r2SyncState, state: function () { return deepCopy(r2Retry); } },
     // v1.1.8 진단 훅 — 실제 R2 사용량
     r2StatsApi: {
       get: function () { return { status: r2Stats.status, data: r2Stats.data ? deepCopy(r2Stats.data) : null, fetchedAt: r2Stats.fetchedAt, error: r2Stats.error, uid: r2Stats.uid }; },
