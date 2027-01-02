@@ -1,5 +1,9 @@
 /* ============================================================
-   데이로그(DayLog) v1.3.1 — app.js
+   데이로그(DayLog) v1.3.2 — app.js
+   - v1.3.2 (asset — 웹 전용): 일기 작성/수정 시 맨 아래 커서로 입력할 때 글이 자꾸 위로 밀려 올라가 안 보이던 버그 근본 수정
+       ① textarea 를 절대 접지 않는다(height:"auto" 제거 · overflow:hidden · 미러로 내용 높이를 재서 바로 설정) → 단일 스크롤 컨테이너(.comp-scroll) · 입력마다 부모 scrollTop 이 클램프/복원되며 튀던 원인 제거
+       ② 커서 줄 유지: 미러로 커서 좌표를 재서 안전 영역(헤더 아래 ~ 키보드 위 84px / PC 20px)을 벗어날 때만 scrollTop 을 즉시 그만큼 이동(smooth 추격·취소·재출발 제거 · 이미 안이면 아래로 끌어내리지 않음)
+       ③ visualViewport.resize/scroll · window.resize · ResizeObserver(.comp-scroll) · input/selectionchange/focus/compositionend 에서 같은 커서 유지 함수 호출 · 한글 IME 조합 중 selectionchange 무시
    - v1.3.1 (asset — 웹 전용): AI 삽화 공급자를 Google Gemini(유료 이미지 생성 키 필요) → **Cloudflare Workers AI 무료**로 전환
        ① `POST {R2 Worker URL}/ai/illustrate` + Firebase ID 토큰(Bearer) — 별도 API 키 없이 로그인 + Worker URL 만으로 동작
        ② Worker(무료 10,000 뉴런/일)가 한글 일기를 영어 프롬프트로 다듬어(실패 시 폴백) FLUX.1 schnell 로 1024×1024 JPEG 생성
@@ -89,7 +93,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.3.1";
+  var APP_VERSION = "1.3.2";
   var PC3_MQ = "(min-width: 1024px)"; // v1.3.0 — PC 3단 패널(1열 메뉴 · 2열 상세 목록 · 3열 인라인 상세) 적용 폭
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
@@ -5887,8 +5891,10 @@
     renderComposer();
     resetSheetMotion($("#composerSheet")); // v1.2.7 — 스와이프 취소 후 인라인 스타일 정리(진입 애니메이션 정상)
     $("#composerRoot").hidden = false;
-    /* v1.2.0 — 키보드 감지 기준 높이를 잡고(열기 전) 키보드 레이아웃을 동기화 · 기존 긴 글은 본문 높이를 먼저 펼침 */
-    var bodyInit = $("#compBody"); if (bodyInit && bodyInit.value) compAutoGrowBody(bodyInit);
+    /* v1.2.0 — 키보드 감지 기준 높이를 잡고(열기 전) 키보드 레이아웃을 동기화 · 기존 긴 글은 본문 높이를 먼저 펼침
+       v1.3.2 — 미러로 내용 높이를 재서 바로 설정(height:"auto" 로 접지 않음) · 스크롤 컨테이너 크기 변화 감시 */
+    var bodyInit = $("#compBody"); if (bodyInit) compLayoutBody(bodyInit, false);
+    compBindScrollerObserver($("#composerSheet .comp-scroll"));
     compResetKeyboardLayout();
     compBaselineReset();
     compScheduleKeyboardSync();
@@ -6004,8 +6010,8 @@
   function closeComposer() {
     $("#composerRoot").hidden = true;
     compResetKeyboardLayout();
-    if (compKb.cushionTimer) { clearTimeout(compKb.cushionTimer); compKb.cushionTimer = 0; }
-    if (compKb.openTimer) { clearTimeout(compKb.openTimer); compKb.openTimer = 0; }
+    if (compKb.ro) { try { compKb.ro.disconnect(); } catch (e) {} compKb.ro = null; }
+    compKb.composing = false;
     stopAutosave();
     state.editor = null;
     if (!anyOverlayOpen()) lockBodyScroll(false);
@@ -6013,24 +6019,41 @@
   }
 
   /* ============================================================
-     v1.2.0 — 작성/수정 모달 긴 글 · 키보드 커서 여유공간
-     - 원인: 키보드가 올라와도 모달(95dvh)이 키보드 뒤까지 뻗어 있어 브라우저가 커서를
-       스크롤 컨테이너 하단(=키보드 상단)에 딱 붙여 스크롤했고, textarea 높이를
-       "auto"로 줄였다가 다시 키우는 autoGrow 과정에서 scrollTop이 바닥으로
-       강제 클램프돼 손으로 올려 둔 위치도 매 입력마다 다시 내려왔다.
-     - 해결: ① visualViewport.height/offsetTop 로 키보드 높이를 감지해 모달을
-       키보드 위 가시 영역에 맞추고(.kb-open), .comp-scroll 하단 여백을
-       max(160px, 35vh)로 확보 ② 커서 미러 div로 실제 줄바꿈·130% 글자 크기를
-       반영한 커서 Y를 측정해 커서가 키보드 상단에서 130px 안쪽으로 내려갈 때만
-       부드럽게 위로 스크롤(이미 여유 있으면 절대 아래로 끌어내리지 않음)
-       ③ autoGrow 시 이전 scrollTop을 복원해 입력 중 튕김·역스크롤 차단
+     v1.3.2 — 작성/수정 모달 커서 스크롤 근본 수정 (단일 스크롤 컨테이너 · 즉시 커서 유지)
+     [원인 — v1.2.0 autoGrow/미러 방식의 구멍]
+     ① 입력마다 textarea.style.height = "auto" 로 접었다가 다시 키우면:
+        - 그 순간 textarea 가 190px 로 줄어 부모 .comp-scroll 의 scrollHeight 가 수천px 줄고
+          scrollTop 이 클램프됐다가 복원됐다(매 입력마다 scrollTop 재기록).
+        - textarea 내부에도 순간적으로 스크롤이 생겨(내부 스크롤 컨테이너) 브라우저가 캐럿을
+          안으로 스크롤하고, 복원 과정에서 부모 스크롤과 서로 밀어내며 튀었다.
+     ② 커서 유지가 scrollTo({behavior:"smooth"}) 였는데, 긴 글(수정 모드)에서 커서가 화면 밖
+        먼 위치에 있으면 Blink 의 smooth 애니메이션이 거리 비례(최대 1.5초+)로 길어지고,
+        다음 입력의 scrollTop 재기록이 그 애니메이션을 매번 취소해 다시 출발했다 — 글자가
+        자꾸 위로 밀려 올라가며 정작 입력 중인 줄은 화면 밖에 남았다.
+     ③ 키보드(visualViewport) 보정이 180ms 타이머에만 의존해, 리사이즈 직후 브라우저의 자체
+        캐럿 스크롤과 경쟁하다 밀리기도 했다.
+     [해결]
+     - textarea 는 overflow:hidden 이고 절대 접히지 않는다(단일 스크롤 컨테이너 = .comp-scroll).
+       높이는 숨은 미러 div 로 내용 높이를 재서 바로 설정 — height:"auto" 를 쓰지 않으므로
+       부모 scrollTop 이 클램프/복원/급변하는 일 자체가 없다.
+     - 커서 줄도 같은 미러로 잰다. 커서 줄이 안전 영역(상단 헤더 아래 ~ 하단: 키보드 상단
+       또는 스크롤 컨테이너 바닥 - 84px) 밖으로 나갈 때만 scrollTop 을 그만큼 "즉시" 옮긴다.
+       · smooth 애니메이션 없음: 입력이 이어져도 목표 재계산·취소·추격이 없다.
+       · 이미 안전 영역 안(위쪽에 여유)이면 절대 아래로 끌어내리지 않는다(v1.2.0 규칙 유지).
+     - visualViewport.resize/scroll · window.resize · ResizeObserver(.comp-scroll) ·
+       입력/선택/포커스/compositionend 에서 같은 커서 유지 함수를 부른다(지연 타이머 의존 제거).
+     - 한글 IME 조합 중에는 selectionchange 를 무시하고, 커서가 안전 영역 안이면 아무것도
+       하지 않는다(강제 스크롤·포커스·선택 변경 0).
      ============================================================ */
   /* v1.2.1 — 커서 여유 130px → 84px. 사용자 스크린샷 실측(글자 115% · 키보드 298px):
      커서 줄 바닥 아래 구분선 25px + '위치' 칸 44px = 73px + 여유 약 9px = 82px 가 키보드 위에 걸려야
      '위치' 칸이 잘리지 않고 키보드 바로 위에 온전히 놓이며 앞 문단 9~10줄이 시원하게 보인다
      (48px 로 줄이면 '위치' 칸 윗부분만 걸려 잘린다). 이전 130px + max(160px,35vh) 는 글을 천장까지 올렸다. */
   var COMP_CARET_CUSHION = 84;
-  var compKb = { baseline: 0, baselineW: 0, open: false, vh: 0, vt: 0, kb: 0, syncRaf: 0, cushionTimer: 0, openTimer: 0 };
+  var COMP_CARET_CUSHION_SOFT = 20; // 키보드 없음(PC·하드웨어 키보드): 스크롤 컨테이너 하단 여유
+  var COMP_CARET_TOP_MARGIN = 10;   // 스크롤 컨테이너 상단(헤더 아래) 여유
+  var COMP_BODY_MIN_H = 190;
+  var compKb = { baseline: 0, baselineW: 0, open: false, vh: 0, vt: 0, kb: 0, syncRaf: 0, cushionTimer: 0, openTimer: 0, ro: null, composing: false };
   function compVV() { return window.visualViewport || null; }
   function compVpHeight() {
     var vv = compVV();
@@ -6081,15 +6104,10 @@
       root.style.height = Math.round(vh) + "px";
       sheet.classList.add("kb-open");
       document.documentElement.style.setProperty("--comp-kb-h", Math.round(kb) + "px");
-      if (!wasOpen) {
-        if (compKb.openTimer) clearTimeout(compKb.openTimer);
-        compKb.openTimer = setTimeout(function () {
-          compKb.openTimer = 0;
-          ensureComposerCaretCushion(true);
-        }, 180);
-      }
+      if (!wasOpen) compScheduleCaretFollowUps();
     } else {
       compResetKeyboardLayout();
+      if (wasOpen) compScheduleCaretFollowUps();
     }
   }
   function compScheduleKeyboardSync() {
@@ -6100,10 +6118,19 @@
       compSyncKeyboardLayout();
     });
   }
+  function compScheduleCaretFollowUps() {
+    /* 키보드 애니메이션·브라우저 자체 캐럿 스크롤이 끝난 뒤에도 우리 여유(84px)를 다시 맞춘다.
+       커서가 이미 안전 영역 안이면 아무 일도 하지 않는 멱등 호출. */
+    [0, 80, 200, 420].forEach(function (d) {
+      setTimeout(function () { if (state.editor) ensureComposerCaretCushion(false); }, d);
+    });
+  }
   function compOnViewportChange() {
     if (!state.editor) return;
     compScheduleKeyboardSync();
-    if (compKb.open) compScheduleCaretCushion(120);
+    compScheduleCaretCushion(0);
+    compScheduleCaretCushion(80);
+    compScheduleCaretCushion(240);
   }
   function compBindViewport() {
     var vv = compVV();
@@ -6116,26 +6143,23 @@
     document.addEventListener("selectionchange", function () {
       if (!state.editor) return;
       var root = $("#composerRoot"); if (!root || root.hidden) return;
-      compScheduleCaretCushion(70);
+      if (compKb.composing) return; // v1.3.2 — 한글 IME 조합 중 선택 변경에 따른 강제 스크롤 금지
+      compScheduleCaretCushion(16);
     });
+    document.addEventListener("compositionstart", function (ev) {
+      var t = ev.target;
+      if (t && t.id === "compBody") compKb.composing = true;
+    }, true);
+    document.addEventListener("compositionend", function (ev) {
+      var t = ev.target;
+      if (t && t.id === "compBody") { compKb.composing = false; compScheduleCaretCushion(0); }
+    }, true);
   }
-  function compAutoGrowBody(body) {
-    var sc = $("#composerSheet .comp-scroll");
-    var prevTop = sc ? sc.scrollTop : 0;
-    /* height:"auto" 동안 내용이 줄어 scrollTop이 바닥으로 클램프되므로, 다시 키운 뒤 원래 위치를 복원 */
-    body.style.height = "auto";
-    var nextH = Math.max(190, body.scrollHeight) + "px";
-    body.style.height = nextH;
-    if (sc) {
-      var maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
-      var want = Math.min(prevTop, maxScroll);
-      if (Math.abs(sc.scrollTop - want) > 0.5) sc.scrollTop = want;
-    }
-  }
-  function compCaretRect(ta) {
-    if (!ta || ta.offsetParent === null) return null;
-    var pos = (typeof ta.selectionEnd === "number" && ta.selectionEnd >= 0) ? ta.selectionEnd : ta.value.length;
-    var cs = window.getComputedStyle(ta);
+  /* 커서 미러 — textarea 와 같은 글꼴·줄바꿈·패딩으로 값을 다시 흘려
+     (1) 내용 전체 높이 (2) 커서 줄의 위/아래 좌표를 잰다.
+     textarea 높이를 "auto" 로 접지 않으므로(compLayoutBody) 부모 .comp-scroll 의
+     scrollTop 이 클램프·복원되며 튀지 않는다. */
+  function compMirrorSetup(ta) {
     var mir = $("#compCaretMirror");
     if (!mir) {
       mir = document.createElement("div");
@@ -6144,6 +6168,7 @@
       mir.setAttribute("aria-hidden", "true");
       document.body.appendChild(mir);
     }
+    var cs = window.getComputedStyle(ta);
     var copy = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "fontVariant", "fontKerning", "letterSpacing", "lineHeight", "textTransform", "textIndent", "textAlign", "wordSpacing", "tabSize", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderTopStyle", "borderRightStyle", "borderBottomStyle", "borderLeftStyle", "boxSizing"];
     for (var i = 0; i < copy.length; i++) { try { mir.style[copy[i]] = cs[copy[i]]; } catch (e) {} }
     var taW = ta.clientWidth || ta.getBoundingClientRect().width;
@@ -6159,55 +6184,111 @@
     mir.style.whiteSpace = "pre-wrap";
     mir.style.overflowWrap = "break-word";
     mir.style.wordBreak = cs.wordBreak || "normal";
-    var val = ta.value;
-    mir.textContent = "";
-    mir.appendChild(document.createTextNode(val.slice(0, pos)));
-    var mark = document.createElement("span");
-    mark.textContent = "\u200b";
-    mir.appendChild(mark);
-    mir.appendChild(document.createTextNode(val.slice(pos)));
+    return { mir: mir, cs: cs };
+  }
+  function compMeasureBody(ta, withCaret) {
+    var mo = compMirrorSetup(ta), mir = mo.mir, cs = mo.cs;
+    var val = ta.value || "";
     var lineH = parseFloat(cs.lineHeight);
     if (!isFinite(lineH)) lineH = (parseFloat(cs.fontSize) || 16) * 1.8;
-    var mirTop = mir.getBoundingClientRect().top;
-    var markRect = mark.getBoundingClientRect();
-    var taRect = ta.getBoundingClientRect();
-    var top = taRect.top + (markRect.top - mirTop) - (ta.scrollTop || 0);
-    var bottom = top + lineH;
+    var pos = (typeof ta.selectionEnd === "number" && ta.selectionEnd >= 0) ? ta.selectionEnd : val.length;
+    var mark = null;
     mir.textContent = "";
-    return { top: top, bottom: bottom, lineHeight: lineH };
+    if (withCaret) {
+      mir.appendChild(document.createTextNode(val.slice(0, pos)));
+      mark = document.createElement("span");
+      mark.textContent = "\u200b";
+      mir.appendChild(mark);
+      mir.appendChild(document.createTextNode(val.slice(pos)));
+    } else {
+      mir.appendChild(document.createTextNode(val));
+    }
+    var mirRect = mir.getBoundingClientRect();
+    var out = { height: Math.max(0, Math.ceil(mirRect.height)), caret: null, lineHeight: lineH };
+    if (withCaret && mark) {
+      var taRect = ta.getBoundingClientRect();
+      var top = taRect.top + (mark.getBoundingClientRect().top - mirRect.top) - (ta.scrollTop || 0);
+      out.caret = { top: top, bottom: top + lineH, lineHeight: lineH };
+    }
+    mir.textContent = "";
+    return out;
+  }
+  function compCaretRect(ta) {
+    if (!ta || ta.offsetParent === null) return null;
+    return compMeasureBody(ta, true).caret;
+  }
+  /* textarea 높이를 미러로 잰 내용 높이에 맞춘다 — height:"auto" 로 접지 않는다.
+     (내용이 줄면 함께 줄지만, 접혔다 펴지는 과정이 없어 부모 scrollTop 이 클램프되지 않는다.) */
+  function compLayoutBody(body, withCaret) {
+    if (!body) return null;
+    var m = compMeasureBody(body, withCaret);
+    var hpx = Math.max(COMP_BODY_MIN_H, m.height) + "px";
+    var changed = body.style.height !== hpx;
+    if (changed) body.style.height = hpx;
+    if (body.scrollHeight > body.clientHeight + 1) {
+      body.style.height = (Math.ceil(body.scrollHeight) + 1) + "px";
+      changed = true;
+    }
+    if (withCaret && changed) m = compMeasureBody(body, true); // 높이 변경 뒤 좌표로 다시 잰다
+    return m;
+  }
+  function compAutoGrowBody(body) { return compLayoutBody(body, false); }
+  function compCaretBand(sc) {
+    var scRect = sc.getBoundingClientRect();
+    var vv = compVV();
+    var vTop = (vv && typeof vv.offsetTop === "number") ? vv.offsetTop : 0;
+    var vBottom = (vv && vv.height) ? vTop + vv.height : compLayoutHeight();
+    var cushion = compKb.open ? COMP_CARET_CUSHION : COMP_CARET_CUSHION_SOFT;
+    return {
+      upper: Math.max(scRect.top, vTop) + COMP_CARET_TOP_MARGIN,
+      lower: Math.min(scRect.bottom, vBottom) - cushion,
+      cushion: cushion
+    };
   }
   function compScheduleCaretCushion(delay) {
     if (!state.editor) return;
-    if (compKb.cushionTimer) clearTimeout(compKb.cushionTimer);
-    compKb.cushionTimer = setTimeout(function () {
-      compKb.cushionTimer = 0;
-      ensureComposerCaretCushion(false);
-    }, delay == null ? 40 : delay);
+    var d = (delay == null) ? 16 : Math.max(0, delay);
+    setTimeout(function () { if (state.editor) ensureComposerCaretCushion(false); }, d);
   }
+  /* 커서 줄이 안전 영역 밖으로 나갈 때만 그만큼 "즉시" scrollTop 을 옮긴다.
+     - 아래로 넘치면: 커서 줄 바닥 = 하단 여유선 (키보드 열림: 키보드 상단에서 84px 위)
+     - 위로 넘치면: 커서 줄 위 = 상단 여유선
+     - 이미 안에 있으면: 아무것도 하지 않는다(손으로 올려 둔 위치 유지 · IME 튐 0) */
   function ensureComposerCaretCushion(force) {
-    if (!state.editor || !compKb.open) return;
+    if (!state.editor) return false;
     var root = $("#composerRoot");
-    if (!root || root.hidden) return;
+    if (!root || root.hidden) return false;
     var body = $("#compBody");
-    if (!body) return;
-    if (document.activeElement !== body) return;
+    if (!body) return false;
     var sc = $("#composerSheet .comp-scroll");
-    if (!sc) return;
-    var rect = compCaretRect(body);
-    if (!rect) return;
-    var vv = compVV();
-    var vt = (vv && typeof vv.offsetTop === "number") ? vv.offsetTop : compKb.vt;
-    var vh = (vv && vv.height) ? vv.height : compKb.vh;
-    var visibleBottom = vt + vh; // 레이아웃 뷰포트 좌표계의 가시 영역 하단(= 키보드 상단)
-    var limit = visibleBottom - COMP_CARET_CUSHION;
-    var delta = rect.bottom - limit;
-    if (delta <= 1) return; // 이미 커서가 여유 공간 안쪽 — 아래로 절대 끌어내리지 않는다
+    if (!sc) return false;
+    var active = document.activeElement === body;
+    var m = compLayoutBody(body, active);
+    if (!active || !m || !m.caret) return false;
+    var band = compCaretBand(sc);
     var maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
-    var target = Math.min(maxScroll, sc.scrollTop + delta);
-    if (target > sc.scrollTop + 0.5) {
-      try { sc.scrollTo({ top: target, behavior: "smooth" }); }
-      catch (e) { sc.scrollTop = target; }
+    var cur = sc.scrollTop;
+    var target = cur;
+    if (m.caret.bottom > band.lower + 0.5) {
+      target = cur + (m.caret.bottom - band.lower);
+    } else if (m.caret.top < band.upper - 0.5 && (band.lower - band.upper) >= m.lineHeight) {
+      target = cur - (band.upper - m.caret.top);
     }
+    target = Math.max(0, Math.min(maxScroll, target));
+    if (Math.abs(target - cur) > 0.5) { sc.scrollTop = target; return true; }
+    return false;
+  }
+  function compBindScrollerObserver(sc) {
+    if (compKb.ro) { try { compKb.ro.disconnect(); } catch (e) {} compKb.ro = null; }
+    if (!sc || !window.ResizeObserver) return;
+    try {
+      compKb.ro = new window.ResizeObserver(function () {
+        if (!state.editor) return;
+        ensureComposerCaretCushion(false);
+        compScheduleCaretCushion(80);
+      });
+      compKb.ro.observe(sc);
+    } catch (e) { compKb.ro = null; }
   }
   function startAutosave() {
     stopAutosave();
@@ -6436,14 +6517,15 @@
     };
     title.addEventListener("input", onField);
     body.addEventListener("input", function () {
+      /* v1.3.2 — 입력 직후 같은 프레임에서 높이를 맞추고 커서 줄을 안전 영역으로(즉시 · 애니메이션 없음) */
       ed.body = body.value;
-      compAutoGrowBody(body);
       markDirty();
-      compScheduleCaretCushion(40);
+      ensureComposerCaretCushion(false);
     });
     body.addEventListener("focus", function () {
-      setTimeout(function () { compScheduleKeyboardSync(); ensureComposerCaretCushion(true); }, 180);
-      setTimeout(function () { compScheduleKeyboardSync(); ensureComposerCaretCushion(true); }, 420);
+      setTimeout(function () { compScheduleKeyboardSync(); ensureComposerCaretCushion(false); }, 120);
+      setTimeout(function () { compScheduleKeyboardSync(); ensureComposerCaretCushion(false); }, 260);
+      setTimeout(function () { compScheduleKeyboardSync(); ensureComposerCaretCushion(false); }, 520);
     });
     body.addEventListener("blur", function () { setTimeout(compOnViewportChange, 60); });
     loc.addEventListener("input", onField);
@@ -8078,6 +8160,9 @@
     composerKb: {
       state: function () { return { open: compKb.open, baseline: compKb.baseline, vh: compKb.vh, vt: compKb.vt, kb: compKb.kb, cushion: COMP_CARET_CUSHION }; },
       caretRect: function () { return compCaretRect($("#compBody")); },
+      band: function () { var sc = $("#composerSheet .comp-scroll"); return sc ? compCaretBand(sc) : null; },
+      composing: function () { return compKb.composing; },
+      layout: function () { return compLayoutBody($("#compBody"), true); },
       sync: compSyncKeyboardLayout,
       ensure: ensureComposerCaretCushion
     },

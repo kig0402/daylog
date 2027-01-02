@@ -1,4 +1,5 @@
-/* 데이로그(DayLog) v1.3.1 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.3.2 — 오프라인 PWA 서비스워커
+ * v1.3.2 (asset — 웹 전용): 일기 작성/수정 커서 스크롤 버그 수정(textarea height:"auto" 접힘 제거 → 단일 스크롤 컨테이너 · 미러로 높이·커서 측정 · 커서 줄이 안전 영역을 벗어날 때만 scrollTop 즉시 이동 · visualViewport/ResizeObserver 연동 · IME 조합 중 강제 스크롤 방지)
  * v1.3.1 (asset — 웹 전용): AI 삽화를 Cloudflare Workers AI 무료(POST {R2 Worker URL}/ai/illustrate · Firebase ID 토큰 Bearer)로 전환 · 설정 › AI 삽화 카드 키 입력칸 제거(Cloudflare Workers AI · 무료 · 하루 약 57장) · 미준비 안내(noworker/nologin) · Worker v1.4.0
  * v1.3.0 (asset — 웹 전용): PC 3단 패널(≥1024px · 1열 메뉴 · 2열 상세 목록 · 3열 인라인 일기 상세 · 설정·백업은 전체 폭) + 상세 사진 상단 잘림 수정(히어로 height:auto · img height:auto; max-height:70vh; object-fit:contain · 갤러리 contain)
  * v1.2.14 (asset — 웹 전용): 목록 검색·태그 바 스크롤 숨김
@@ -82,15 +83,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.3.1";
+const CACHE = "daylog-v1.3.2";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.3.1",
+  "./styles.css?v=1.3.2",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.3.1",
-  "./app.js?v=1.3.1",
+  "./r2-client.js?v=1.3.2",
+  "./app.js?v=1.3.2",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

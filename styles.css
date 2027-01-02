@@ -947,7 +947,7 @@ html[data-theme="dark"] .rev-box .rb-ic { background: rgba(0, 0, 0, .2); }
 .cp-chip.ai { border-style: dashed; border-color: var(--border-strong); }
 .composer-sheet .comp-title-input { width: 100%; border: 0; outline: 0; background: transparent; font-size: calc(22px * var(--font-scale)); font-weight: 800; letter-spacing: -.03em; padding: 6px 0 4px; margin-top: 10px; }
 .composer-sheet .comp-title-input::placeholder { color: var(--text-3); font-weight: 700; }
-.composer-sheet textarea { width: 100%; border: 0; outline: 0; background: transparent; resize: none; font-size: calc(16px * var(--font-scale)); line-height: 1.8; letter-spacing: -.012em; padding: 4px 0; min-height: 190px; color: var(--text); }
+.composer-sheet textarea { width: 100%; border: 0; outline: 0; background: transparent; resize: none; overflow: hidden; font-size: calc(16px * var(--font-scale)); line-height: 1.8; letter-spacing: -.012em; padding: 4px 0; min-height: 190px; color: var(--text); }
 .composer-sheet textarea::placeholder { color: var(--text-3); }
 .comp-divider { height: 1px; background: var(--border); margin: 12px 0; }
 .comp-meta-grid { display: flex; flex-direction: column; gap: 8px; }
@@ -1833,7 +1833,7 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
 @media (min-width: 900px) {
   .composer-sheet.kb-open { height: 88vh; max-height: 88vh; }
   .composer-sheet.kb-open .comp-scroll { padding-bottom: 30px; scroll-padding-bottom: 0; }
-  .comp-caret-mirror { display: none !important; }
+  /* v1.3.2 — PC 에서도 미러로 내용 높이·커서 줄을 재므로 숨기지 않는다(위치·가시성만 유지) */
 }
 
 /* v1.1.2/v1.2.0 — 목록 하단 요약 카드 정리: [백업 · 안전장치 보기] 버튼 카드만 남기고 모바일 여백 정돈 */
