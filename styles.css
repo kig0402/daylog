@@ -905,7 +905,10 @@ html[data-theme="dark"] .rev-box .rb-ic { background: rgba(0, 0, 0, .2); }
 .comp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); flex: none; }
 .comp-head .ch-title { font-size: calc(15.5px * var(--font-scale)); font-weight: 800; letter-spacing: -.02em; }
 .comp-head .btn { height: 38px; padding: 0 14px; border-radius: 11px; font-size: calc(13.5px * var(--font-scale)); }
-.comp-scroll { overflow-y: auto; flex: 1; padding: 14px 16px 30px; overscroll-behavior: contain; }
+/* v1.3.3 — .comp-scroll 은 flex column: 메타·제목·본문·위치·태그·사진·자동저장을 담는 페이지 스크롤러.
+   본문 textarea 는 flex 로 남은 높이를 차지하는 자체 스크롤 컨테이너(overflow-y:auto, 높이 JS 조작 0). */
+.comp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 14px 16px 30px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.comp-scroll > *:not(textarea) { flex: none; }
 /* v1.2.3 — 상단 메타 1줄: [날짜] [시간] [날씨] — 360×780·390×844 · 115%/130% 에서도 절대 줄바꿈되지 않는다(nowrap).
    날짜·시간은 칩 전체를 덮는 투명 input(date/time)이 그대로 날짜·시간 선택기를 연다.
    글자 크기는 min(--font-scale, 1.15) 로 콤팩트하게 묶어 3요소가 한 줄에 들어간다. */
@@ -947,7 +950,15 @@ html[data-theme="dark"] .rev-box .rb-ic { background: rgba(0, 0, 0, .2); }
 .cp-chip.ai { border-style: dashed; border-color: var(--border-strong); }
 .composer-sheet .comp-title-input { width: 100%; border: 0; outline: 0; background: transparent; font-size: calc(22px * var(--font-scale)); font-weight: 800; letter-spacing: -.03em; padding: 6px 0 4px; margin-top: 10px; }
 .composer-sheet .comp-title-input::placeholder { color: var(--text-3); font-weight: 700; }
-.composer-sheet textarea { width: 100%; border: 0; outline: 0; background: transparent; resize: none; overflow: hidden; font-size: calc(16px * var(--font-scale)); line-height: 1.8; letter-spacing: -.012em; padding: 4px 0; min-height: 190px; color: var(--text); }
+/* v1.3.3 — 본문 textarea 가 자체 스크롤 컨테이너(네이티브). 높이는 flex 가 정하고 JS 로 만지지 않는다.
+   커서 따라가기·한글 IME 조합·스크롤은 Android WebView/Chrome 네이티브 동작이 그대로 처리한다. */
+.composer-sheet textarea {
+  width: 100%; border: 0; outline: 0; background: transparent; resize: none;
+  overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  font-size: calc(16px * var(--font-scale)); line-height: 1.8; letter-spacing: -.012em;
+  padding: 4px 0; min-height: 190px; flex: 1 0 auto; color: var(--text);
+  word-break: inherit; overflow-wrap: inherit;
+}
 .composer-sheet textarea::placeholder { color: var(--text-3); }
 .comp-divider { height: 1px; background: var(--border); margin: 12px 0; }
 .comp-meta-grid { display: flex; flex-direction: column; gap: 8px; }
@@ -1821,20 +1832,21 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
      거대한 흰 공백을 만들어 과하게 올라갔으므로, 하단 padding 은 48px 만 남기고
      scroll-padding-bottom 은 커서 여유(84px = 여유 48 + 구분선 25 + 위치 칸 44 실측 82px)에 맞춘다
    ============================================================ */
+/* ============================================================
+   v1.3.3 — 작성/수정 모달: 본문 textarea 자체 스크롤(네이티브) · JS 높이/스크롤 보정 0
+   - 키보드가 올라오면 JS 가 #composerRoot 높이를 가시 영역(visualViewport)에 맞추고 .kb-open 을 붙인다.
+   - 본문/위치 칸에 포커스가 있으면 .kb-compact — 메타·제목·구분선·태그·사진·자동저장 줄을 접어
+     textarea 가 헤더 아래 ~ '위치' 칸 위의 남은 높이를 전부 차지하고, 스크롤·커서 추적은 브라우저가 한다.
+   - 제목·태그 칸에 포커스가 있으면 .kb-compact 를 붙이지 않는다(그 칸들은 전체 레이아웃에만 존재).
+   ============================================================ */
 .composer-sheet.kb-open { height: 100%; max-height: 100%; }
-.composer-sheet.kb-open .comp-scroll { padding-bottom: calc(48px + env(safe-area-inset-bottom, 0px)); scroll-padding-bottom: 84px; }
+.composer-sheet.kb-compact .comp-scroll { overflow: hidden; padding: 6px 16px 6px; }
+.composer-sheet.kb-compact .comp-scroll > *:not(textarea):not(.comp-meta-grid) { display: none; }
+.composer-sheet.kb-compact .comp-meta-grid { margin-top: 6px; }
+.composer-sheet.kb-compact textarea { flex: 1 1 0; min-height: 0; height: 0; padding: 4px 0 16px; scroll-padding-bottom: 16px; }
+/* 키보드가 열려 kb-compact 가 아닐 때(제목·태그에 포커스) 포커스 칸이 가장자리에 붙지 않게 */
+.composer-sheet .comp-field, .composer-sheet .comp-title-input { scroll-margin: 12px 0; }
 .comp-scroll, .composer-sheet textarea { overflow-anchor: none; }
-.comp-caret-mirror {
-  position: fixed !important; left: -10000px !important; top: 0 !important;
-  visibility: hidden !important; pointer-events: none !important; z-index: -1 !important;
-  margin: 0 !important; background: transparent !important; color: transparent !important;
-  overflow: hidden !important;
-}
-@media (min-width: 900px) {
-  .composer-sheet.kb-open { height: 88vh; max-height: 88vh; }
-  .composer-sheet.kb-open .comp-scroll { padding-bottom: 30px; scroll-padding-bottom: 0; }
-  /* v1.3.2 — PC 에서도 미러로 내용 높이·커서 줄을 재므로 숨기지 않는다(위치·가시성만 유지) */
-}
 
 /* v1.1.2/v1.2.0 — 목록 하단 요약 카드 정리: [백업 · 안전장치 보기] 버튼 카드만 남기고 모바일 여백 정돈 */
 .list-side { margin-top: 14px; }
