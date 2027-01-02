@@ -1,5 +1,14 @@
 /* ============================================================
-   데이로그(DayLog) v1.2.14 — app.js
+   데이로그(DayLog) v1.3.0 — app.js
+   - v1.3.0 (asset — 웹 전용):
+       ① PC 3단 패널(≥1024px) — 1열 사이드바 메뉴 그대로 · 2열 고른 메뉴의 상세 목록(목록/캘린더/추억 · 내부 스크롤) ·
+          3열 고른 일기의 인라인 상세(모달 팝업 대신 #pcDetailPane 에 detailPanelHtml 그대로 · 내부 스크롤 ·
+          수정/삭제/AI 삽화/사진 원본/사진 저장/이전 버전 되돌리기 동작 · 선택한 일기 하이라이트 ·
+          선택이 없으면 가장 최신 일기 자동 선택, 일기가 없으면 빈 상태 · 설정·백업은 2·3열 합친 전체 폭)
+          · 1024px 미만(모바일 <900px · 기존 데스크톱 900~1023px)은 기존 레이아웃과 상세 모달/캐러셀 그대로
+       ② 사진 있는 일기 상세의 ‘사진 상단 잘림’ 수정 — .detail-hero.has-photo 는 height:auto + img height:auto;
+          max-height:70vh; object-fit:contain (원본 비율 전체 표시 · 은은한 중립 톤 --photo-bg · 상단 62px 여백으로
+          상단 바가 사진을 가리지 않음) · 갤러리 사진도 contain · 모바일 상세/데스크톱 모달/PC 3열 공통
    - v1.2.14 (asset — 웹 전용): 목록 탭 검색·태그 바를 아래로 스크롤하면 숨기고 위로 올리면 다시 표시(년·월 헤더가 상단 고정)
    - v1.2.13 (asset — 웹 전용): 설정·백업 상단 설명 문구 삭제, 제목·아이콘·버전 배지 세로 가운데 밸런스 조정
    - v1.2.12 (asset — 웹 전용): 일기 상세 사진(히어로·하단 갤러리) 터치 → 원본 비율 전체 화면 뷰어(1600px/R2 우선 · 좌우 이동 · 두 번 터치/핀치 확대)
@@ -74,7 +83,8 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.2.14";
+  var APP_VERSION = "1.3.0";
+  var PC3_MQ = "(min-width: 1024px)"; // v1.3.0 — PC 3단 패널(1열 메뉴 · 2열 상세 목록 · 3열 인라인 상세) 적용 폭
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
   var MAX_REVISIONS = 20;
@@ -2561,6 +2571,7 @@
     /* v1.2.3 — 목록 탭은 내부 스크롤 컨테이너(#listContainer) 기준으로 맨 위에서 시작 */
     if (name === "list") { showListTools(); var lc = $("#listContainer"); if (lc) { try { lc.scrollTop = 0; } catch (e) {} } }
     window.scrollTo(0, 0);
+    pcAfterRender(); // v1.3.0 — PC 3단 패널: 탭을 옮겨도 2열 목록·선택 하이라이트·3열 상세를 맞춘다
   }
   function renderView(name) {
     if (name === "list") renderList();
@@ -2572,6 +2583,7 @@
   function renderAll() {
     renderList(); renderCalendar(); renderMemories(); renderBackup(); updateChrome();
     hydrateR2Photos(); // v1.1.6 — r2Key만 있는 사진을 presignGet으로 자동 로드
+    pcAfterRender(); // v1.3.0 — PC 3단 패널(≥1024px): 2열 목록 다시 그린 뒤 선택 하이라이트·3열 상세 동기화
   }
   function updateChrome() {
     var mem = memoriesFor(today);
@@ -5152,8 +5164,11 @@
     return p;
   }
   function detailSyncTopbar(e) {
+    var hasPhoto = !!(e && entryPhotos(e).length > 0);
+    /* v1.3.0 — 사진 있는 히어로(.detail-hero.has-photo)일 때 상세 시트에 hero-photo 클래스를 준다(상단 바 버튼 solid · 손잡이 색) */
+    var sh0 = document.querySelector("#detailSheet"); if (sh0) sh0.classList.toggle("hero-photo", hasPhoto);
     var bar = document.querySelector("#detailSheet .detail-topbar"); if (!bar) return;
-    var solid = !(e && entryPhotos(e).length > 0);
+    var solid = !hasPhoto;
     Array.prototype.forEach.call(bar.querySelectorAll(".dt-btn"), function (b) { b.classList.toggle("solid", solid); });
   }
   function detailCarFinishNow() {
@@ -5289,6 +5304,13 @@
   function openDetail(id) {
     var e = state.entries.find(function (x) { return x.id === id; });
     if (!e) return;
+    /* v1.3.0 — PC 3단 패널(≥1024px): 모달 팝업 없이 3열(#pcDetailPane)에 바로 인라인 표시 */
+    if (pc3Active()) {
+      state.detailId = id;
+      renderPcDetail();
+      syncPcSelection();
+      return;
+    }
     navGuardPush();
     state.detailId = id;
     /* v1.2.9 — 뷰포트 폭을 정확히 재려면 먼저 보이게 한 뒤 렌더한다(PC 넓은 화면에서 W=390 폴백 방지) */
@@ -5303,6 +5325,7 @@
     $("#detailRoot").hidden = true;
     state.detailId = null;
     if (!anyOverlayOpen()) lockBodyScroll(false);
+    if (pc3Active()) { renderPcDetail(); syncPcSelection(); } // v1.3.0 — 3열 인라인 상세도 함께 비운다
   }
   /* 상세의 ‘M월 D일의 과거 기록’ → 추억 탭을 그 월·일 기준으로 열기 */
   function openMemoriesForDate(mmdd) {
@@ -5313,6 +5336,15 @@
     closeDetail();
     setView("memories");
     try { window.scrollTo(0, 0); } catch (e) {}
+    /* v1.3.0 — PC 3열: 그 날의 과거 기록 중 가장 최근 연도 일기를 바로 펼쳐 둔다 */
+    if (pc3Active()) {
+      var mm = memoriesFor(state.memDate);
+      if (mm.length && mm[0].entries && mm[0].entries.length) {
+        state.detailId = mm[0].entries[0].id;
+        renderPcDetail();
+        syncPcSelection();
+      }
+    }
     return state.memDate;
   }
   function goMemoriesToday() {
@@ -5355,7 +5387,7 @@
     if (ph.length) {
       /* v1.1.6 — 상세 히어로는 1600px fullSrc 우선. 로컬이 없고 r2Key만 있으면 R2에서 presignGet으로 불러온다. */
       var heroRemote = !ph[0].fullSrc && (!ph[0].src || (ph[0].remoteThumb && ph[0].r2Key)) && !!ph[0].r2Key;
-      hero = '<div class="detail-hero' + (ph[0].isAiIllustration ? " is-ai" : "") + (heroRemote ? " is-r2" : "") + '" data-photo-view="0" role="button" tabindex="0" aria-label="사진 원본 보기">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt, decoding: "async" }) + (heroRemote ? r2NoteHtml() : "") + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
+      hero = '<div class="detail-hero has-photo' + (ph[0].isAiIllustration ? " is-ai" : "") + (heroRemote ? " is-r2" : "") + '" data-photo-view="0" role="button" tabindex="0" aria-label="사진 원본 보기">' + photoImgHtml(ph[0], { hi: true, alt: ph[0].alt, decoding: "async" }) + (heroRemote ? r2NoteHtml() : "") + (ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-detail">AI 삽화</span>' : "") + (total > 1 ? '<span class="hero-count">' + icon("image") + "사진 " + total + "장</span>" : "") + "</div>";
     } else {
       hero = '<div class="detail-hero no-photo"></div>';
     }
@@ -5368,7 +5400,7 @@
     var bodyHtml = paras.length ? paras.map(function (p) { return "<p>" + esc(p).replace(/\n/g, "<br>") + "</p>"; }).join("") : '<p style="color:var(--text-3)">내용이 없어요.</p>';
     var gallery = ph.length > 1 ? '<div class="detail-gallery">' + ph.slice(1).map(function (x, gi) {
       var xRemote = !x.fullSrc && (!x.src || (x.remoteThumb && x.r2Key)) && !!x.r2Key;
-      return '<button type="button" data-photo-view="' + (gi + 1) + '" aria-label="사진 원본 보기">' + photoImgHtml(x, { hi: true, alt: x.alt, decoding: "async", style: "width:100%;height:100%;object-fit:cover" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<span class="ai-badge ai-badge-gallery">AI 삽화</span>' : "") + '</button>';
+      return '<button type="button" data-photo-view="' + (gi + 1) + '" aria-label="사진 원본 보기">' + photoImgHtml(x, { hi: true, alt: x.alt, decoding: "async", style: "width:100%;height:100%;object-fit:contain" }) + (xRemote ? r2NoteHtml() : "") + (x.isAiIllustration ? '<span class="ai-badge ai-badge-gallery">AI 삽화</span>' : "") + '</button>';
     }).join("") + "</div>" : "";
     var rawPhotos = e.photos || [];
     /* v1.1.6 — 사진마다 [고화질 저장] 버튼: R2 1600px(presignGet) → 로컬 fullSrc → src 순 폴백 */
@@ -5419,6 +5451,147 @@
       '<div class="detail-info-row"><span class="di-l">' + icon("key") + '기록 ID</span><span class="di-v mono">' + esc(idLabel) + "</span></div>" +
       "</div>" + revBox +
       "</div>";
+  }
+
+  /* ============================================================
+     v1.3.0 — PC 3단 패널(≥1024px): 1열 메뉴(사이드바) · 2열 상세 목록 · 3열 인라인 일기 상세
+     - 1024px 미만(모바일 <900px · 기존 데스크톱 900~1023px)에서는 이 블록은 아무 것도 하지 않는다(기존 모달 상세 그대로).
+     - 3열이 켜지면 openDetail() 은 모달(#detailRoot) 대신 #pcDetailPane 에 같은 detailPanelHtml() 을 그린다.
+     - 선택한 일기(state.detailId)가 없으면 가장 최신 일기를 자동 선택하고, 일기가 하나도 없으면 빈 상태를 보여 준다.
+     ============================================================ */
+  var pcPaneState = { id: null };
+  function pc3Active() {
+    try { return !!(window.matchMedia && window.matchMedia(PC3_MQ).matches); } catch (e) { return false; }
+  }
+  function pcAutoSelect() {
+    if (state.detailId && detailEntryById(state.detailId)) return state.detailId;
+    var newest = sortDesc(state.entries)[0];
+    state.detailId = newest ? newest.id : null;
+    return state.detailId;
+  }
+  function pcDetailHeadHtml(e) {
+    var dp = parts(e.date);
+    return '<div class="pcd-head-title"><span class="pcd-eyebrow">일기 상세</span>' +
+      '<span class="pcd-head-date">' + esc(dp.y + "년 " + dp.m + "월 " + dp.d + "일 " + WEEK[dowIdx(e.date)] + "요일") + "</span></div>" +
+      '<div class="pcd-actions">' +
+      '<button class="pcd-act" type="button" id="pcdEditBtn" aria-label="이 일기 수정">' + icon("pencil") + "<span>수정</span></button>" +
+      '<button class="pcd-act danger" type="button" id="pcdDeleteBtn" aria-label="이 일기 삭제">' + icon("trash") + "<span>삭제</span></button>" +
+      "</div>";
+  }
+  function renderPcDetail(opts) {
+    opts = opts || {};
+    var head = $("#pcDetailHead"), scroll = $("#pcDetailScroll");
+    if (!head || !scroll) return;
+    var e = detailEntryById(state.detailId);
+    if (!e) {
+      head.innerHTML = '<div class="pcd-head-title"><span class="pcd-eyebrow">일기 상세</span></div>';
+      scroll.innerHTML = '<div class="pcd-empty"><div class="pce-ic">' + icon("book") + "</div><h3>아직 일기가 없어요</h3><p>왼쪽에서 새 일기를 쓰면 여기에 바로 펼쳐져요.</p></div>";
+      scroll.scrollTop = 0;
+      pcPaneState.id = null;
+      return;
+    }
+    var keep = !!opts.keepScroll && pcPaneState.id === e.id;
+    var prevTop = keep ? scroll.scrollTop : 0;
+    head.innerHTML = pcDetailHeadHtml(e);
+    scroll.innerHTML = '<div class="pcd-inner" data-entry-id="' + esc(e.id) + '">' + detailPanelHtml(e) + "</div>";
+    hydrateR2Photos(scroll);
+    pcPaneState.id = e.id;
+    scroll.scrollTop = keep ? prevTop : 0;
+  }
+  /* 2열 목록(목록 카드 · 캘린더 날짜 카드 · 추억 카드/사진)에서 지금 3열에 띄운 일기를 하이라이트 */
+  function pcMarkSelection(id) {
+    $$("#main .view [data-entry]").forEach(function (el) {
+      var on = !!id && el.getAttribute("data-entry") === id;
+      el.classList.toggle("is-selected", on);
+      if (on) el.setAttribute("aria-current", "true"); else el.removeAttribute("aria-current");
+    });
+  }
+  function syncPcSelection() {
+    if (!pc3Active()) return;
+    pcMarkSelection(state.detailId || null);
+  }
+  function pcAfterRender() {
+    if (!pc3Active()) return;
+    if (document.body) document.body.classList.add("pc3-on");
+    pcAutoSelect();
+    renderPcDetail({ keepScroll: true });
+    syncPcSelection();
+  }
+  /* 상세의 [되돌리기](이전 버전) — 모달 상세와 3열 인라인 상세가 같은 흐름을 쓴다 */
+  function restoreEntryRevisionFlow() {
+    var e = detailEntryById(state.detailId);
+    if (!e) return;
+    var revs = state.revs[e.id] || []; if (!revs.length) return;
+    var last = revs[revs.length - 1];
+    confirmDialog({ title: "이전 버전으로 되돌릴까요?", body: "지금 내용은 이전 버전 목록에 남아 있어요. " + fmtStamp(last.savedAt) + " 저장본으로 돌아가요.", confirmText: "되돌리기", cancelText: "취소", icon: "history", iconClass: "accent" }).then(function (ok) {
+      if (!ok) return;
+      var cur = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(e.photos || []), savedAt: e.updatedAt || new Date().toISOString() };
+      state.revs[e.id] = revs.slice(0, -1).concat([cur]).slice(-MAX_REVISIONS);
+      e.title = last.title; e.body = last.body; e.date = last.date; e.time = last.time; e.location = last.location; e.weather = last.weather; e.tags = last.tags; e.photos = last.photos;
+      e.rev = (Number(e.rev) || 1) + 1;
+      e.updatedAt = new Date().toISOString();
+      persistAll(); renderDetail(); renderAll();
+      toast("이전 버전으로 되돌렸어요", { icon: "history", type: "ok" });
+    });
+  }
+  /* 3열 인라인 상세 안의 액션(사진 원본 · 수정/삭제 · 사진 저장 · AI 삽화 · 과거 기록 · 이전 버전) — 모달 상세와 같은 함수를 부른다 */
+  function pcPaneClick(ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    var pView = t.closest("[data-photo-view]");
+    if (pView) {
+      var eView = detailEntryById(state.detailId);
+      if (eView) openPhotoViewer(eView, Number(pView.getAttribute("data-photo-view")));
+      return;
+    }
+    if (t.closest("#pcdEditBtn")) {
+      /* 편집 모달은 그대로 쓴다 — state.detailId 를 유지해 저장 후 3열이 고친 내용으로 바로 갱신된다 */
+      if (detailEntryById(state.detailId)) openComposer({ mode: "edit", entryId: state.detailId });
+      return;
+    }
+    if (t.closest("#pcdDeleteBtn")) { if (state.detailId) deleteEntryFlow(state.detailId); return; }
+    var pSave = t.closest("[data-photo-save]");
+    if (pSave) {
+      var eSave = detailEntryById(state.detailId);
+      if (eSave) downloadEntryPhoto(eSave, Number(pSave.getAttribute("data-photo-save")));
+      return;
+    }
+    if (t.closest("#detailMemoriesBtn")) { openMemoriesForDate(t.closest("#detailMemoriesBtn").getAttribute("data-mem-date")); return; }
+    if (t.closest("#detailAiBtn")) {
+      var eAi = detailEntryById(state.detailId);
+      if (eAi) openAiIllustration(aiContextForEntry(eAi));
+      return;
+    }
+    if (t.closest("#detailAiRemoveBtn")) { removeAiIllustrationFromDetail(); return; }
+    if (t.closest("#detailRestoreRev")) { restoreEntryRevisionFlow(); return; }
+  }
+  /* 3단(≥1024px) ↔ 좁은 화면 전환: 열려 있던 모달 상세를 3열로 옮기거나, 좁아지면 선택 상태만 정리 */
+  function onPc3MediaChange() {
+    var on = pc3Active();
+    if (document.body) document.body.classList.toggle("pc3-on", on);
+    if (on) {
+      if (!$("#detailRoot").hidden) {
+        var id = state.detailId;
+        detailCarFinishNow();
+        $("#detailRoot").hidden = true;
+        var sh = $("#detailSheet"); if (sh) resetSheetMotion(sh);
+        if (!anyOverlayOpen()) lockBodyScroll(false);
+        state.detailId = id;
+      }
+      pcAfterRender();
+    } else {
+      if ($("#detailRoot").hidden) state.detailId = null;
+      pcMarkSelection(null);
+    }
+  }
+  function initPc3Pane() {
+    var pane = $("#pcDetailPane");
+    if (pane) pane.addEventListener("click", pcPaneClick);
+    try {
+      var mq = window.matchMedia(PC3_MQ);
+      if (mq.addEventListener) mq.addEventListener("change", onPc3MediaChange);
+      else if (mq.addListener) mq.addListener(onPc3MediaChange);
+    } catch (e) {}
   }
 
   /* ============================================================
@@ -5555,6 +5728,8 @@
     }, { passive: false });
   }
   function renderDetail(opts) {
+    /* v1.3.0 — PC 3단 패널(≥1024px): 모달 대신 3열 인라인 상세를 다시 그린다(스크롤 위치 유지) */
+    if (pc3Active()) { renderPcDetail({ keepScroll: true }); syncPcSelection(); return; }
     var deferR2 = !!(opts && opts.deferR2);
     var e = state.entries.find(function (x) { return x.id === state.detailId; });
     if (!e) { closeDetail(); return; }
@@ -5573,6 +5748,8 @@
     });
     sheet.innerHTML = '<div class="sheet-grip" aria-hidden="true"><span></span></div>' + detailTopbarHtml(entryPhotos(e).length > 0) +
       '<div class="detail-viewport" id="detailViewport"></div>';
+    /* v1.3.0 — 사진 있는 히어로면 상세 시트에 hero-photo 클래스를 준다(상단 바 버튼 solid · 손잡이 색) */
+    sheet.classList.toggle("hero-photo", entryPhotos(e).length > 0);
     var vp = $("#detailViewport"); vp.appendChild(track);
     detailCar.w = vp.clientWidth || detailViewportW();
     detailTrackSetX(-detailCar.w, false);
@@ -6419,6 +6596,7 @@
       var entry = commitNewEntryFromEditor(ed);
       try { persistNow(); } catch (e1) {}
       closeComposer();
+      if (pc3Active() && entry) state.detailId = entry.id; // v1.3.0 — PC 3열에 방금 쓴 일기를 바로 펼친다
       renderAll();
       toast("작성 중인 글을 자동 저장했어요", { icon: "check", type: "ok" });
       return "entry:" + entry.id;
@@ -6451,9 +6629,10 @@
       renderAll();
       toast("수정 내용을 저장했어요 · 이전 버전을 1개 보관했어요", { icon: "check", type: "ok" });
     } else {
-      commitNewEntryFromEditor(ed);
+      var created = commitNewEntryFromEditor(ed);
       try { persistNow(); } catch (e4) {}
       closeComposer();
+      if (pc3Active() && created) state.detailId = created.id; // v1.3.0 — PC 3열에 방금 쓴 일기를 바로 펼친다
       renderAll();
       toast("일기를 저장했어요", { icon: "check", type: "ok" });
     }
@@ -7353,6 +7532,7 @@
     bindEdgeBack();
     bindSwipeDismiss();
     compBindViewport(); // v1.2.0 — 작성 모달 키보드(visualViewport) 대응
+    initPc3Pane(); // v1.3.0 — PC 3단 패널(3열 인라인 상세 클릭 위임 · 1024px 기준 미디어 변경 감지)
     // 탭 이동
     $$("[data-tab]").forEach(function (b) { b.addEventListener("click", function () { onTabClick(b.getAttribute("data-tab")); }); });
     // 테마(PC 사이드바 세그먼트 — 설정 › 화면의 세그먼트는 #backupContent 위임으로 처리)
@@ -7681,23 +7861,7 @@
         return;
       }
       if (ev.target.closest("#detailAiRemoveBtn")) { removeAiIllustrationFromDetail(); return; }
-      if (ev.target.closest("#detailRestoreRev")) {
-        var e = state.entries.find(function (x) { return x.id === state.detailId; });
-        if (!e) return;
-        var revs = state.revs[e.id] || []; if (!revs.length) return;
-        var last = revs[revs.length - 1];
-        confirmDialog({ title: "이전 버전으로 되돌릴까요?", body: "지금 내용은 이전 버전 목록에 남아 있어요. " + fmtStamp(last.savedAt) + " 저장본으로 돌아가요.", confirmText: "되돌리기", cancelText: "취소", icon: "history", iconClass: "accent" }).then(function (ok) {
-          if (!ok) return;
-          var cur = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(e.photos || []), savedAt: e.updatedAt || new Date().toISOString() };
-          state.revs[e.id] = revs.slice(0, -1).concat([cur]).slice(-MAX_REVISIONS);
-          e.title = last.title; e.body = last.body; e.date = last.date; e.time = last.time; e.location = last.location; e.weather = last.weather; e.tags = last.tags; e.photos = last.photos;
-          e.rev = (Number(e.rev) || 1) + 1;
-          e.updatedAt = new Date().toISOString();
-          persistAll(); renderDetail(); renderAll();
-          toast("이전 버전으로 되돌렸어요", { icon: "history", type: "ok" });
-        });
-        return;
-      }
+      if (ev.target.closest("#detailRestoreRev")) { restoreEntryRevisionFlow(); return; }
     });
     // 작성 시트
     /* v1.1.1 — 바깥 여백(배경) 터치로 나가도 즉시 자동 저장 (엣지 스와이프·뒤로가기와 동일한 flush) */
@@ -7956,6 +8120,12 @@
       stage: function () { return state.importWizard ? state.importWizard.stage : ""; }
     },
     setListLimit: function (n) { state.listLimit = Math.max(LIST_PAGE_SIZE, Number(n) || LIST_PAGE_SIZE); renderListContainer(); },
+    // v1.3.0 진단 훅 — PC 3단 패널(1열 메뉴 · 2열 목록 · 3열 인라인 상세)
+    pc3Api: {
+      mq: PC3_MQ, active: pc3Active,
+      state: function () { var sc = $("#pcDetailScroll"); return { active: pc3Active(), detailId: state.detailId, paneId: pcPaneState.id, scrollTop: sc ? sc.scrollTop : null, scrollHeight: sc ? sc.scrollHeight : null, clientHeight: sc ? sc.clientHeight : null, modalHidden: !!($("#detailRoot") && $("#detailRoot").hidden) }; },
+      render: function () { renderPcDetail(); syncPcSelection(); }, select: function (id) { openDetail(id); }
+    },
     // v1.1.1 진단 훅
     themeApi: { set: setTheme, resolved: resolvedTheme, current: function () { return state.prefs.theme; } },
     fontApi: { get: function () { return state.fontScale; }, set: setFontScale, step: stepFontScale },

@@ -2024,3 +2024,219 @@ html[data-theme="dark"] .cj-date { color-scheme: dark; }
 .pv-next { right: 10px; }
 .pv-note { position: absolute; left: 50%; bottom: calc(52px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 2; white-space: nowrap; font-size: 12px; font-weight: 650; color: rgba(255,255,255,.92); background: rgba(10,14,22,.55); border-radius: 999px; padding: 6px 12px; }
 .pv-hint { position: absolute; left: 0; right: 0; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 2; margin: 0; text-align: center; font-size: 11.5px; font-weight: 600; color: rgba(255,255,255,.62); pointer-events: none; }
+
+/* ============================================================
+   v1.3.0 (asset — 웹 전용)
+   ① PC 3단 패널(≥1024px): 1열 사이드바 메뉴(232px) · 2열 그 메뉴의 상세 목록(340~400px · 내부 스크롤) ·
+      3열 고른 일기의 인라인 상세(팝업/모달 없이 남은 폭 전체 · 내부 스크롤)
+      — 1024px 미만(모바일 <900px · 기존 데스크톱 900~1023px)은 v1.2.14 레이아웃과 상세 모달을 그대로 유지한다.
+      — 설정·백업 탭은 2~3열을 합친 전체 폭(1 / -1)으로 보여 준다.
+   ② 사진 있는 일기 상세의 ‘사진 상단 잘림’ 근본 수정:
+      원인 = .detail-hero 가 고정 높이(모바일 264px · 데스크톱 모달 320px)이고 이미지가
+             width:100%; height:100%; object-fit:cover (중앙 크롭) → 세로 사진의 위·아래가 잘려 나갔다.
+      수정 = 사진이 있는 히어로(.detail-hero.has-photo)는 height:auto + 이미지 width:100%; height:auto; max-height:70vh;
+             object-fit:contain 으로 ‘원본 비율 그대로 전체’ 표시(배경은 은은한 중립 톤 --photo-bg).
+             상단 62px 은 상세 상단 바(✕ ✏️ 🗑)가 사진을 가리지 않는 중립 여백 — 사진 첫 픽셀부터 잘림 0px.
+             하단 갤러리 사진도 object-fit:contain 으로 크롭 0.
+   ============================================================ */
+:root { --photo-bg: #E9EDF3; }
+html[data-theme="dark"] { --photo-bg: #0C1017; }
+
+/* ② 상세 사진 — 상단 잘림 0 (모바일 상세 시트 · 기존 데스크톱 모달 · PC 3열 인라인 공통) */
+.detail-hero.has-photo { height: auto; padding-top: 62px; background: var(--photo-bg); }
+.detail-hero.has-photo img { display: block; width: 100%; height: auto; max-height: 70vh; object-fit: contain; }
+.detail-hero.has-photo::after { background: linear-gradient(180deg, rgba(8, 12, 20, 0) 78%, rgba(8, 12, 20, .26) 100%); }
+/* 상단 바 버튼은 중립 여백 위에 올라가므로 ‘solid’(표면색 + 테두리)로 — 사진 위 반투명 칩 대신 */
+.detail-sheet.hero-photo .dt-btn { background: var(--surface); color: var(--text); border-color: var(--border); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.detail-sheet.hero-photo.detail-swiping .dt-btn { background: var(--surface); }
+/* 손잡이 바: 사진(어두운 배경) 위에서는 흰색, 중립 여백 위에서는 회색 */
+.detail-sheet.hero-photo .sheet-grip span { background: rgba(122, 132, 148, .58); box-shadow: none; }
+html[data-theme="dark"] .detail-sheet.hero-photo .sheet-grip span { background: rgba(190, 198, 212, .5); }
+/* 하단 갤러리 사진도 크롭 없이 전체 표시 */
+.detail-gallery button { background: var(--photo-bg); }
+.detail-gallery img { object-fit: contain; }
+/* 갤러리 사진이 1장만 남는 홀수 구성: 2칸을 다 쓰는 큰 칸은 16:9 대신 4:3(편지·세로 사진도 덜 텅 비어 보이게) */
+.detail-gallery button:first-child:nth-last-child(odd) { aspect-ratio: 4 / 3; }
+
+/* ① PC 3단 패널 — 기본(좁은 화면)은 숨김 */
+.pc-detail { display: none; }
+
+@media (min-width: 1024px) {
+  /* ---- 1열: 사이드바 232px (메뉴 구성 그대로) ---- */
+  .sidebar { width: 232px; padding: 22px 14px 18px; }
+  #app { margin-left: 232px; height: 100vh; height: 100dvh; overflow: hidden; }
+  .toast-stack { left: 232px; bottom: 24px; }
+
+  /* ---- 2·3열: main = [2열 상세 목록 | 3열 인라인 상세] ---- */
+  html, body { height: 100%; }
+  body { height: 100vh; height: 100dvh; overflow: hidden; }
+  .main {
+    display: grid;
+    grid-template-columns: clamp(340px, 30vw, 400px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    height: 100vh; height: 100dvh; max-width: none;
+    margin: 0; padding: 0; overflow: hidden;
+  }
+  .view { display: none; }
+  .view.active {
+    display: flex; flex-direction: column;
+    grid-column: 1; grid-row: 1;
+    height: 100%; min-height: 0; overflow: hidden;
+    background: var(--bg); border-right: 1px solid var(--border);
+    animation: none;
+  }
+  /* 설정·백업은 2·3열을 합쳐 전체 폭 */
+  .view#view-backup.active { grid-column: 1 / -1; border-right: 0; }
+
+  /* ---------- 3열: 일기 상세(인라인 · 고유 스크롤) ---------- */
+  .pc-detail {
+    display: flex; flex-direction: column;
+    grid-column: 2; grid-row: 1;
+    min-width: 0; min-height: 0; height: 100%; overflow: hidden;
+    background: var(--surface); border-left: 1px solid var(--border);
+  }
+  body.is-backup-view .pc-detail { display: none; }
+  .pcd-head {
+    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    min-height: 62px; padding: 12px 30px; background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  .pcd-head-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  .pcd-eyebrow { flex: none; font-size: calc(11.5px * var(--font-scale)); font-weight: 800; letter-spacing: .04em; color: var(--text-3); }
+  .pcd-head-date { min-width: 0; font-size: calc(14px * var(--font-scale)); font-weight: 800; letter-spacing: -.02em; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pcd-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+  .pcd-act { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 11px; background: var(--surface); border: 1px solid var(--border); color: var(--text-2); font-family: inherit; font-size: calc(12.5px * var(--font-scale)); font-weight: 700; letter-spacing: -.01em; transition: background-color .15s, color .15s, border-color .15s; }
+  .pcd-act .ic { width: 15px; height: 15px; }
+  .pcd-act:hover { background: var(--surface-2); color: var(--text); }
+  .pcd-act.danger:hover { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
+  .pcd-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 26px 34px 64px; }
+  .pcd-inner { max-width: 720px; margin: 0 auto; min-width: 0; overflow-wrap: anywhere; word-break: keep-all; }
+  .pcd-empty { max-width: 420px; margin: 12vh auto 0; text-align: center; color: var(--text-2); }
+  .pcd-empty .pce-ic { width: 68px; height: 68px; margin: 0 auto 14px; border-radius: 22px; background: var(--surface-2); display: grid; place-items: center; color: var(--text-3); }
+  .pcd-empty .pce-ic .ic { width: 30px; height: 30px; }
+  .pcd-empty h3 { font-size: calc(17px * var(--font-scale)); font-weight: 800; color: var(--text); letter-spacing: -.02em; }
+  .pcd-empty p { font-size: calc(13px * var(--font-scale)); margin-top: 5px; line-height: 1.6; }
+  /* 3열 안에서는 상단 바가 따로 있으므로 사진 위 여백(62px) 제거 · 히어로 모서리 둥글게 */
+  .pc-detail .detail-hero.has-photo { padding-top: 0; border-radius: 22px; overflow: hidden; }
+  .pc-detail .detail-hero.no-photo { height: 116px; border-radius: 22px; }
+  .pc-detail .detail-hero::after { background: linear-gradient(180deg, rgba(8, 12, 20, 0) 80%, rgba(8, 12, 20, .26) 100%); }
+  .pc-detail .detail-hero.no-photo::after { background: linear-gradient(180deg, rgba(8, 12, 20, .3), rgba(8, 12, 20, .06)); }
+  .pc-detail .detail-body-wrap { padding: 24px 2px 8px; }
+  .pc-detail .detail-title { font-size: calc(28px * var(--font-scale)); }
+  .pc-detail .detail-text { font-size: calc(16.5px * var(--font-scale)); }
+  .pc-detail .detail-gallery button { border-radius: 16px; }
+  .pc-detail .detail-hero .hero-count { right: 14px; bottom: 12px; }
+
+  /* ---------- 2열 공통: 선택한 일기 하이라이트 ---------- */
+  .entry-row.is-selected { border-color: var(--accent); background: var(--accent-softer); box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-sm); }
+  .entry-row.is-selected .date-box { background: linear-gradient(160deg, #3DB9FF, #1D9BF0); }
+  .entry-row.is-selected .date-box .d-day, .entry-row.is-selected .date-box .d-week { color: #fff; }
+  .dp-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .tl-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .hero-card.is-selected { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .reel-item.is-selected { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  /* ---------- 2열: 목록 ---------- */
+  #view-list .view-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; padding: 22px 18px 0; }
+  #view-list .view-head h1 { font-size: calc(24px * var(--font-scale)); }
+  #view-list .view-head p { display: none; }
+  #view-list .head-count { flex: none; white-space: nowrap; padding: 5px 9px; font-size: calc(11.5px * var(--font-scale)); }
+  #view-list .list-tools { flex: none; margin: 12px 0 0; padding: 0 16px; display: block; }
+  #view-list .searchbox { max-width: none; height: 42px; }
+  #view-list .chips { flex-wrap: nowrap; overflow-x: auto; gap: 6px; margin: 0 -16px; padding: 10px 16px 6px; scrollbar-width: none; -ms-overflow-style: none; }
+  #view-list .chips::-webkit-scrollbar { display: none; }
+  #listContainer { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 16px 22px; }
+  .list-layout { display: block; margin-top: 0; }
+  .list-side { display: none; }
+  .month-group { padding-bottom: 0; }
+  .month-group:first-child { padding-top: 6px; }
+  .month-group > .entry-list { padding-bottom: 12px; }
+  .month-head { position: sticky; top: 0; z-index: 5; padding: 8px 2px 8px; background: var(--bg); box-shadow: 0 1px 0 var(--border); }
+  .month-head h2 { font-size: calc(15px * var(--font-scale)); }
+  .month-head .m-count { font-size: calc(11.5px * var(--font-scale)); }
+  .entry-list { gap: 7px; }
+  .entry-row { padding: 11px 11px 9px; border-radius: 16px; gap: 7px; }
+  .entry-top { gap: 10px; }
+  .entry-title { font-size: calc(14.5px * var(--font-scale)); }
+  .entry-excerpt { font-size: calc(12.5px * var(--font-scale)); -webkit-line-clamp: 2; line-height: 1.45; }
+  .entry-meta { font-size: calc(11px * var(--font-scale)); gap: 3px 5px; }
+  .date-box { width: 42px; height: 46px; border-radius: 12px; }
+  .date-box .d-day { font-size: calc(17px * var(--font-scale)); }
+  .date-box .d-week { font-size: calc(10px * var(--font-scale)); margin-top: 2px; }
+  .entry-thumb { width: 62px; height: 62px; border-radius: 12px; }
+  .entry-row.is-imported .entry-title::after { font-size: calc(9.5px * var(--font-scale)); padding: 1px 5px; margin-left: 4px; }
+  .list-more { margin-top: 10px; }
+  .list-endnote { padding: 18px 0 4px; font-size: calc(11.5px * var(--font-scale)); }
+  .list-empty { padding: 60px 12px; }
+
+  /* ---------- 2열: 캘린더 (+ 그 아래 선택한 날의 일기 목록) ---------- */
+  #view-calendar.active { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+  #view-calendar .view-head { display: none; }
+  #view-calendar .cal-head { flex: none; max-width: none; padding: 20px 18px 12px; }
+  #view-calendar .cal-month { font-size: calc(22px * var(--font-scale)); }
+  #view-calendar .cal-sub { font-size: calc(11.5px * var(--font-scale)); margin-top: 2px; }
+  #view-calendar .cal-arrow { width: 34px; height: 34px; border-radius: 11px; }
+  #view-calendar .cal-today-btn { height: 34px; padding: 0 10px; border-radius: 11px; font-size: calc(12.5px * var(--font-scale)); }
+  #view-calendar .cal-wrap { flex: none; max-width: none; width: 100%; padding: 0 16px; }
+  #view-calendar .cal-weekdays { gap: 4px; padding-bottom: 6px; }
+  #view-calendar .cal-weekdays span { font-size: calc(11.5px * var(--font-scale)); }
+  #view-calendar .cal-grid { gap: 5px; }
+  #view-calendar .cal-cell { aspect-ratio: 1 / 1.1; border-radius: 11px; }
+  #view-calendar .cal-cell .cal-daynum { left: 5px; top: 5px; min-width: 20px; height: 20px; border-radius: 7px; font-size: calc(11.5px * var(--font-scale)); padding: 0 4px; }
+  #view-calendar .cal-cell .cal-count { right: 5px; top: 5px; height: 18px; min-width: 18px; border-radius: 6px; font-size: calc(10px * var(--font-scale)); padding: 0 4px; }
+  #view-calendar .cal-cell .cal-dot { bottom: 7px; width: 5px; height: 5px; }
+  #view-calendar .cal-legend { justify-content: flex-start; gap: 12px; padding: 10px 2px 0; font-size: calc(11.5px * var(--font-scale)); }
+  #view-calendar #dayPanel { flex: none; max-width: none; max-height: none; overflow: visible; margin: 14px 16px 26px; padding: 14px; border-radius: 18px; }
+  #view-calendar .dp-head { flex-wrap: wrap; gap: 4px 8px; padding-bottom: 10px; }
+  #view-calendar .dp-date { font-size: calc(14px * var(--font-scale)); }
+  #view-calendar .dp-list { display: flex; flex-direction: column; gap: 8px; }
+  #view-calendar .dp-card { padding: 9px; gap: 10px; border-radius: 14px; }
+  #view-calendar .dp-card > img { width: 68px; height: 68px; border-radius: 11px; }
+  #view-calendar .dp-card-title { font-size: calc(14px * var(--font-scale)); }
+  #view-calendar .dp-card-excerpt { font-size: calc(12px * var(--font-scale)); -webkit-line-clamp: 2; }
+  #view-calendar .dp-card-body { min-height: 0; }
+
+  /* ---------- 2열: 추억(과거의 오늘) ---------- */
+  #view-memories .view-head { display: none; }
+  #view-memories .mem-head { flex: none; display: block; padding: 18px 16px 8px; border-bottom: 1px solid var(--border); }
+  #view-memories .mem-title { display: block; font-size: calc(21px * var(--font-scale)); }
+  #view-memories .mem-sub { margin-top: 3px; font-size: calc(12px * var(--font-scale)); }
+  #view-memories .mem-years-badge { height: 24px; padding: 0 8px; font-size: calc(11px * var(--font-scale)); margin-top: 1px; }
+  #view-memories .mem-years-badge .ic { width: 12px; height: 12px; }
+  #view-memories .mem-datepicker { flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  #view-memories .mem-nav-group { gap: 3px; }
+  #view-memories .date-arrow { width: 34px; height: 34px; border-radius: 11px; }
+  #view-memories .date-arrow .ic { width: 16px; height: 16px; }
+  #view-memories .date-label { height: 34px; padding: 0 8px; border-radius: 11px; font-size: calc(13px * var(--font-scale)); }
+  #view-memories .date-label .date-today-chip { height: 19px; padding: 0 6px; font-size: calc(10.5px * var(--font-scale)); }
+  #view-memories .mem-pick-btn { height: 34px; padding: 0 6px; border-radius: 11px; font-size: calc(12px * var(--font-scale)); }
+  #view-memories .mem-pick-btn .mp-long { display: none; }
+  #view-memories .mem-pick-btn .mp-caret { display: inline; }
+  #view-memories .mem-random-btn { height: 34px; min-width: 34px; padding: 0 8px; border-radius: 11px; font-size: calc(12px * var(--font-scale)); }
+  #memContent { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 16px 26px; }
+  #view-memories .mem-hero-wrap { margin-top: 12px; }
+  #view-memories .mem-year-pills { margin: 0; padding: 0 0 8px; gap: 6px; }
+  #view-memories .mem-hero { margin: 0; padding: 0 0 6px; gap: 12px; scroll-padding-left: 0; }
+  #view-memories .hero-card { width: min(272px, 84%); height: 344px; border-radius: 24px; }
+  #view-memories .hero-year .hy-num { font-size: calc(38px * var(--font-scale)); }
+  #view-memories .hero-quote { font-size: calc(17px * var(--font-scale)); }
+  #view-memories .hero-top { left: 14px; right: 14px; top: 12px; }
+  #view-memories .hero-bottom { left: 14px; right: 14px; bottom: 14px; }
+  #view-memories .mem-cols { display: block; }
+  #view-memories .mem-section-head { margin: 18px 2px 10px; }
+  #view-memories .mem-section-head h3 { font-size: calc(15px * var(--font-scale)); }
+  #view-memories .tl-card { gap: 10px; padding: 9px; border-radius: 16px; }
+  #view-memories .tl-card > img { width: 68px; height: 68px; border-radius: 12px; }
+  #view-memories .tl-card-title { font-size: calc(14px * var(--font-scale)); }
+  #view-memories .tl-card-excerpt { font-size: calc(12px * var(--font-scale)); }
+  #view-memories .tl-year b { font-size: calc(14px * var(--font-scale)); }
+  #view-memories .photo-grid { gap: 5px; }
+
+  /* ---------- 설정 · 백업: 2·3열 전체 폭 · 내부 스크롤 ---------- */
+  #view-backup .view-head { flex: none; padding: 26px 40px 0; margin-bottom: 12px; }
+  #view-backup .view-head h1 { font-size: calc(27px * var(--font-scale)); }
+  #view-backup .view-head p { display: none; }
+  #view-backup .backup-hero { display: none; }
+  #view-backup #backupContent { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  #view-backup .backup-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 4px 40px 60px; }
+  #view-backup .backup-layout { max-width: 1120px; margin: 0 auto; }
+}
