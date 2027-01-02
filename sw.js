@@ -1,4 +1,5 @@
-/* 데이로그(DayLog) v1.3.6 — 오프라인 PWA 서비스워커
+/* 데이로그(DayLog) v1.3.7 — 오프라인 PWA 서비스워커
+ * v1.3.7 (asset — 웹 전용): 상세 일기 탐색 방향 최신순 [미래(더 최신) | 현재 | 과거(더 오래됨)] 통일 — 모바일 3패널 캐러셀 왼쪽 밀기=과거·오른쪽 밀기=미래 · PC ‹=최신/›=과거 버튼 · 키보드 ←=최신/→=과거 · 경계 토스트 방향 일치
  * v1.3.6 (asset — 웹 전용): PC 3단 우측 상세 상단 이전(‹)/다음(›) 일기 버튼 · 경계 disabled · 2열 목록 선택/스크롤 동기화 · PC에서 키보드 ←/→ 이동(입력창 포커스 시 양보)
  * v1.3.5 (asset — 웹 전용): 일기 하단 댓글(내 댓글) — 💬 내 댓글 (N) · 한 줄 입력 + [등록] · 인라인 수정(수정됨)/2단계 삭제 · 날짜 표기 · 목록/캘린더/추억 💬 N 배지 · Firestore/백업/IDB 동기화 · 스와이프 양보
  * v1.3.4 (asset — 웹 전용): R2 사진 동기화·재업로드 수정 — 미업로드 사진 자동 재업로드 큐(로그인/시작·online·visibilitychange·[지금 올리기]) · R2 업로드 완료 즉시 Firestore 강제 푸시 + rev/updatedAt 갱신 · 설정 › 저장소 '이 기기 R2 상태 · 미업로드 사진 N장 · 지금 올리기' · 사진 고유 id(pid) R2 키로 덮어쓰기 충돌 제거 · localOnly 사진 자리표시자 + pull 병합 무손실
@@ -87,15 +88,15 @@
  *         Network-First로 전환 → 새 버전 배포 즉시 최신 파일을 내려받고 캐시도 갱신(구 버전 캐시 고착 방지).
  *         이미지(assets/*.jpg·icon*)만 Cache-First 유지. 네트워크 실패/오프라인일 때만 캐시 폴백.
  */
-const CACHE = "daylog-v1.3.6";
+const CACHE = "daylog-v1.3.7";
 const CORE = [
   "./",
   "./index.html",
-  "./styles.css?v=1.3.6",
+  "./styles.css?v=1.3.7",
   "./sample-data.js",
   "./samples/dayone-sample.js",
-  "./r2-client.js?v=1.3.6",
-  "./app.js?v=1.3.6",
+  "./r2-client.js?v=1.3.7",
+  "./app.js?v=1.3.7",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

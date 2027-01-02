@@ -1,5 +1,11 @@
 /* ============================================================
-   데이로그(DayLog) v1.3.6 — app.js
+   데이로그(DayLog) v1.3.7 — app.js
+   - v1.3.7 (asset — 웹 전용): 상세 일기 탐색 방향을 최신순 [미래(더 최신) | 현재 | 과거(더 오래됨)]으로 전면 통일
+       ① 모바일 상세 3패널 캐러셀을 [더 최신(미래) | 현재 | 더 오래됨(과거)] 배치로 — 손가락 왼쪽 밀기(dx<0) → 오른쪽 패널(과거) · 오른쪽 밀기(dx>0) → 왼쪽 패널(미래)
+          · 정렬은 detailOrderDesc()(날짜+시각 내림차순, 최신→과거) · 3패널 DOM 재사용·무깜빡임 -100% 리셋·cubic-bezier(0.22, 1, 0.36, 1) 220ms 무바운스·연속 3연타 유지
+       ② 양 끝 경계 감쇠(dx*0.25)와 토스트 방향 일치 — 가장 오래된 일기에서 왼쪽 밀기 = "가장 오래된 일기예요 · 더 오래된 일기가 없어요" · 가장 최신 일기에서 오른쪽 밀기 = "가장 최신 일기예요 · 더 최신 일기가 없어요"
+       ③ PC 3단 상단 ‹(#pcdPrevBtn) = 더 최신 일기(최신 끝 disabled · aria/title "최신 일기 (‹)") · ›(#pcdNextBtn) = 더 오래된 일기(가장 오래된 끝 disabled · aria/title "이전(과거) 일기 (›)")
+       ④ 키보드 ← = 더 최신(미래) · → = 더 오래된(과거) — 모바일 상세 모달·PC 3단 공통(입력창·댓글 입력칸 포커스 중에는 양보)
    - v1.3.6 (asset — 웹 전용): PC 3단 우측 상세 상단에 이전(‹)/다음(›) 일기 방향 버튼
        ① #pcDetailPane 상단 바(pcDetailHeadHtml)에 ‹ 이전(더 오래된 일기) · › 다음(더 최신 일기) 버튼 — 모바일 상세 스와이프와 같은 detailOrderAsc() 순서
        ② 가장 오래된/최신 일기에서는 해당 버튼 disabled · 툴팁/aria-label 명확히
@@ -118,7 +124,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.3.6";
+  var APP_VERSION = "1.3.7";
   var PC3_MQ = "(min-width: 1024px)"; // v1.3.0 — PC 3단 패널(1열 메뉴 · 2열 상세 목록 · 3열 인라인 상세) 적용 폭
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
@@ -2588,11 +2594,11 @@
     var W = s.carW || detailViewportW();
     var base = (s.carBase != null) ? s.carBase : -W;   // 손을 뗀(또는 멈춰 잡은) 트랙 위치
     var raw = base + dx;                                // 트랙의 목표 위치(px)
-    var leftLim = detailCar.ids[2] ? -2 * W : -W;       // 다음/이전 패널이 없는 쪽은 더 못 감
-    var rightLim = detailCar.ids[0] ? 0 : -W;
+    var leftLim = detailCar.ids[2] ? -2 * W : -W;       // v1.3.7 — 왼쪽 밀기는 오른쪽(과거) 패널로: ids[2]가 없으면 지금이 가장 오래된 일기
+    var rightLim = detailCar.ids[0] ? 0 : -W;          // 오른쪽 밀기는 왼쪽(미래) 패널로: ids[0]이 없으면 지금이 가장 최신 일기
     s.edge = null;
-    if (raw < leftLim) { raw = leftLim + (raw - leftLim) * DETAIL_SWIPE_EDGE_RESIST; s.edge = "newest"; }
-    else if (raw > rightLim) { raw = rightLim + (raw - rightLim) * DETAIL_SWIPE_EDGE_RESIST; s.edge = "oldest"; }
+    if (raw < leftLim) { raw = leftLim + (raw - leftLim) * DETAIL_SWIPE_EDGE_RESIST; s.edge = "oldest"; }
+    else if (raw > rightLim) { raw = rightLim + (raw - rightLim) * DETAIL_SWIPE_EDGE_RESIST; s.edge = "newest"; }
     s.dx = dx;
     s.carX = raw;
     s.px = raw + W;
@@ -2643,7 +2649,7 @@
       detailCarSettle(dir); // 이웃 패널(-200% / 0%)로 매끄럽게 정착 → transitionend 에서 패널 한 칸 재사용·리셋
     } else {
       detailCarSettle(0);   // 임계 미달 · 경계 → 제자리(-100%)로 스프링 없이 복귀
-      if (!cancelled && s.edge) toast(s.edge === "oldest" ? "가장 오래된 일기예요 · 이전 일기가 없어요" : "가장 최근 일기예요 · 다음 일기가 없어요", { icon: "info", duration: 2200 });
+      if (!cancelled && s.edge) toast(s.edge === "oldest" ? "가장 오래된 일기예요 · 더 오래된 일기가 없어요" : "가장 최신 일기예요 · 더 최신 일기가 없어요", { icon: "info", duration: 2200 });
     }
   }
   function swipeFinish(source, id, cancelled) {
@@ -5551,25 +5557,29 @@
   /* ============================================================
      5. 일기 상세
      ============================================================ */
-  /* v1.2.7 — 상세 좌우 스와이프(이전/다음 일기): 휴지통이 아닌 전체 일기를 날짜+시각 오름차순(과거→최신)으로 정렬해 인접 일기로 이동 */
-  function detailOrderAsc() {
+  /* v1.3.7 — 상세 탐색 방향을 최신순 [미래(더 최신) | 현재 | 과거(더 오래됨)]으로 통일.
+     휴지통이 아닌 전체 일기를 날짜+시각 내림차순(최신→과거)으로 정렬한다.
+     → 캐러셀 왼쪽 패널(ids[0]) = 더 최신(미래) · 오른쪽 패널(ids[2]) = 더 오래됨(과거).
+     → 왼쪽으로 밀기(dx<0) = 오른쪽 패널(과거) · 오른쪽으로 밀기(dx>0) = 왼쪽 패널(미래). */
+  function detailOrderDesc() {
     return state.entries.slice().sort(function (a, b) {
       var ka = (a.date || "") + " " + (a.time || "00:00");
       var kb = (b.date || "") + " " + (b.time || "00:00");
-      if (ka === kb) return String(a.id || "").localeCompare(String(b.id || ""));
-      return ka.localeCompare(kb);
+      if (ka === kb) return String(b.id || "").localeCompare(String(a.id || ""));
+      return kb.localeCompare(ka);
     });
   }
-  function detailAdjacent(id, dir) { // dir -1 = 이전(과거) · +1 = 다음(최신)
-    var list = detailOrderAsc();
+  function detailAdjacent(id, dir) { // dir -1 = 왼쪽(더 최신·미래) · +1 = 오른쪽(더 오래됨·과거)
+    var list = detailOrderDesc();
     var idx = list.findIndex(function (x) { return x.id === id; });
     if (idx < 0) return { entry: null, index: -1, total: list.length };
     var ni = idx + dir;
     return { entry: (ni >= 0 && ni < list.length) ? list[ni] : null, index: idx, total: list.length };
   }
-  /* v1.2.9 — 상세 3패널 캐러셀: [이전 | 현재 | 다음] 패널을 한 트랙에 나란히 두고 손가락을 따라 통째로 움직인다.
-     - 드래그 중에는 실제 이웃 일기 패널이 화면 안으로 그대로 따라 들어온다(단일 시트 교체/스프링 튕김 폐기).
-     - 손을 놓으면 cubic-bezier(0.22, 1, 0.36, 1) 220ms 로 이웃 패널 위치(-200%/0%) 또는 제자리(-100%)에 스프링 없이 정착.
+  /* v1.2.9 (v1.3.7 방향 최신순 통일) — 상세 3패널 캐러셀: [더 최신(미래) | 현재 | 더 오래됨(과거)] 패널을 한 트랙에 나란히 두고 손가락을 따라 통째로 움직인다.
+     - data-slot: prev(왼쪽 = 더 최신) · curr · next(오른쪽 = 더 오래됨) — 위치 이름이며 시간 순서 이름이 아니다.
+     - 드래그 중에는 실제 이웃 일기 패널이 화면 안으로 그대로 따라 들어온다(왼쪽 밀기 → 오른쪽의 과거 패널 · 오른쪽 밀기 → 왼쪽의 미래 패널).
+     - 손을 놓으면 cubic-bezier(0.22, 1, 0.36, 1) 220ms 로 이웃 패널 위치(-200%=과거 / 0%=미래) 또는 제자리(-100%)에 스프링 없이 정착.
      - transitionend 순간 패널 DOM 노드를 한 칸 재사용·이동하고 트랙을 즉시 -100%로 무깜빡임 리셋 + 새로 바깥에 생긴 인접 패널 1개만 렌더. */
   var DETAIL_CAR_MS = 220;
   var DETAIL_CAR_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -5646,7 +5656,8 @@
     car.x = x;
     return { x: x, resumeTarget: resumeTarget, moved: Math.abs(x + W) > 0.5 };
   }
-  /* 정착 후 패널 노드 한 칸 재사용·이동(시각 깜빡임 0) — 지금 중앙에 있던 패널이 새 현재 패널이 된다. */
+  /* 정착 후 패널 노드 한 칸 재사용·이동(시각 깜빡임 0) — 지금 중앙에 있던 패널이 새 현재 패널이 된다.
+     v1.3.7: dir +1 = 오른쪽 패널로(더 오래된 일기·과거) · dir -1 = 왼쪽 패널로(더 최신 일기·미래). */
   function detailCarShift(dir) {
     var car = detailCar;
     if (!car.track || !car.els[1]) return;
@@ -5685,7 +5696,7 @@
       if (detailCar.seq === seq && newEl.parentNode === detailCar.track && detailCar.els.indexOf(newEl) >= 0) hydrateR2Photos(newEl);
     }, 60);
   }
-  /* dir +1 = 다음(왼쪽으로 밀기 → -200%) · -1 = 이전(오른쪽으로 당기기 → 0%) · 0 = 제자리(-100%) */
+  /* v1.3.7 dir +1 = 왼쪽으로 밀어 오른쪽 패널(더 오래된 일기·과거) → -200% · -1 = 오른쪽으로 밀어 왼쪽 패널(더 최신 일기·미래) → 0% · 0 = 제자리(-100%) */
   function detailCarSettle(dir) {
     var car = detailCar;
     if (!car.track || !car.els[1]) return false;
@@ -5725,6 +5736,7 @@
     try { track.addEventListener("transitionend", an.finish); } catch (e4) {}
     return true;
   }
+  /* v1.3.7 dir -1 = 더 최신(왼쪽 패널) · +1 = 더 오래됨(오른쪽 패널) */
   function detailStep(dir, from) {
     if (state.detailId == null) return null;
     if (!detailCar.track || detailCar.ids[1] !== state.detailId) renderDetail();
@@ -6110,15 +6122,15 @@
   }
   function pcDetailHeadHtml(e) {
     var dp = parts(e.date);
-    /* v1.3.6 — 모바일 상세 스와이프와 같은 순서(detailOrderAsc: 오래된→최신)의 이전/다음 일기 버튼 */
+    /* v1.3.7 — 최신순 [미래(‹) | 현재 | 과거(›)]: ‹(왼쪽) = 더 최신 일기 · ›(오른쪽) = 더 오래된 일기 (detailOrderDesc 기준) */
     var prevAdj = detailAdjacent(e.id, -1);
     var nextAdj = detailAdjacent(e.id, 1);
     var hasPrev = !!(prevAdj && prevAdj.entry);
     var hasNext = !!(nextAdj && nextAdj.entry);
     return '<div class="pcd-head-left">' +
       '<div class="pcd-nav" role="group" aria-label="일기 이동">' +
-      '<button class="pcd-nav-btn" type="button" id="pcdPrevBtn" data-pc-nav="prev" aria-label="이전 일기 (더 오래된 일기)" title="이전 일기 (더 오래된 일기)"' + (hasPrev ? "" : " disabled") + '>' + icon("chev-left") + '</button>' +
-      '<button class="pcd-nav-btn" type="button" id="pcdNextBtn" data-pc-nav="next" aria-label="다음 일기 (더 최신 일기)" title="다음 일기 (더 최신 일기)"' + (hasNext ? "" : " disabled") + '>' + icon("chev-right") + '</button>' +
+      '<button class="pcd-nav-btn" type="button" id="pcdPrevBtn" data-pc-nav="prev" aria-label="최신 일기 (‹)" title="최신 일기 (‹)"' + (hasPrev ? "" : " disabled") + '>' + icon("chev-left") + '</button>' +
+      '<button class="pcd-nav-btn" type="button" id="pcdNextBtn" data-pc-nav="next" aria-label="이전(과거) 일기 (›)" title="이전(과거) 일기 (›)"' + (hasNext ? "" : " disabled") + '>' + icon("chev-right") + '</button>' +
       '</div>' +
       '<div class="pcd-head-title"><span class="pcd-eyebrow">일기 상세</span>' +
       '<span class="pcd-head-date">' + esc(dp.y + "년 " + dp.m + "월 " + dp.d + "일 " + WEEK[dowIdx(e.date)] + "요일") + "</span></div></div>" +
@@ -6127,7 +6139,7 @@
       '<button class="pcd-act danger" type="button" id="pcdDeleteBtn" aria-label="이 일기 삭제">' + icon("trash") + "<span>삭제</span></button>" +
       "</div>";
   }
-  /* v1.3.6 — PC 3단 상세 이전/다음 전환: 즉시 해당 일기로 바꾸고 2열 목록 선택·스크롤 동기화 */
+  /* v1.3.6 (v1.3.7 방향 최신순) — PC 3단 상세 이동: dir -1 = 더 최신(‹) · +1 = 더 오래된(›) · 즉시 해당 일기로 바꾸고 2열 목록 선택·스크롤 동기화 */
   function pcRevealSelection(id) {
     if (!id) return;
     var el = document.querySelector("#main .view.active [data-entry=\"" + id + "\"]");
@@ -6433,7 +6445,7 @@
     var e = state.entries.find(function (x) { return x.id === state.detailId; });
     if (!e) { closeDetail(); return; }
     var sheet = $("#detailSheet");
-    var order = detailOrderAsc();
+    var order = detailOrderDesc();
     var idx = order.findIndex(function (x) { return x.id === e.id; });
     detailCar.seq++;
     detailCar.order = order; detailCar.idx = idx; detailCar.anim = null;
@@ -8558,8 +8570,9 @@
     $("#lockFpBtn").addEventListener("click", attemptUnlock);
     $("#lockUnlockBtn").addEventListener("click", attemptUnlock);
     $("#lockLaterBtn").addEventListener("click", function () { hideLock(); toast("잠금 화면 미리보기를 닫았어요", { icon: "lock" }); });
-    /* v1.2.7 — 상세가 열려 있을 때 키보드 ←/→ 로도 이전/다음 일기 이동(입력칸·다른 모달 위에서는 양보)
-       v1.3.6 — PC 3단 우측 상세(#pcDetailPane)에서도 같은 ←/→ 이동 유지(댓글 입력칸·input/textarea 포커스 중에는 양보) */
+    /* v1.2.7 — 상세가 열려 있을 때 키보드 ←/→ 로도 일기 이동(입력칸·다른 모달 위에서는 양보)
+       v1.3.6 — PC 3단 우측 상세(#pcDetailPane)에서도 같은 ←/→ 이동 유지(댓글 입력칸·input/textarea 포커스 중에는 양보)
+       v1.3.7 — 최신순 [미래 | 현재 | 과거] 통일: ← = 더 최신(미래, dir -1) · → = 더 오래된(과거, dir +1) */
     document.addEventListener("keydown", function (ev) {
       if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
       if (!$("#photoViewerRoot").hidden) { ev.preventDefault(); photoViewerStep(ev.key === "ArrowLeft" ? -1 : 1); return; }
@@ -8572,8 +8585,8 @@
       var ae = document.activeElement;
       if (ae && ae.closest && ae.closest("input, textarea, select, [contenteditable='true']")) return;
       ev.preventDefault();
-      if (modalOpen) detailStep(ev.key === "ArrowLeft" ? 1 : -1);
-      else pcDetailStep(ev.key === "ArrowLeft" ? 1 : -1);
+      if (modalOpen) detailStep(ev.key === "ArrowLeft" ? -1 : 1);
+      else pcDetailStep(ev.key === "ArrowLeft" ? -1 : 1);
     });
     // ESC
     document.addEventListener("keydown", function (ev) {
