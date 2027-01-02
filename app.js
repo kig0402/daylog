@@ -1,5 +1,11 @@
 /* ============================================================
-   데이로그(DayLog) v1.3.4 — app.js
+   데이로그(DayLog) v1.3.5 — app.js
+   - v1.3.5 (asset — 웹 전용): 일기 하단 댓글(내 댓글) 기능 추가
+       ① entry.comments: [{ id, text, createdAt, updatedAt? }] — 선택 필드(기존 일기·Day One 가져오기·백업 JSON 100% 하위 호환)
+       ② 상세(모바일 상세 시트 + PC 3단 우측 상세 패널) 일기 본문 하단에 💬 내 댓글 (N) 컴팩트 섹션 · 한 줄 입력칸 + [등록](Enter) · 날짜 표기(YYYY-MM-DD HH:mm)
+       ③ 댓글 인라인 수정(저장/취소 · updatedAt 갱신 · createdAt 유지 · 수정됨 표시) · 인라인 2단계 삭제 확인 · 변경 시 persistAll() + 즉시 Firestore 푸시
+       ④ 목록·캘린더 미리보기·추억 카드에 댓글 있는 일기 💬 N 배지
+       ⑤ 댓글 입력칸 포커스/터치 시 상세 좌우 스와이프 양보(data-no-swipe) · 키보드 올라와도 입력칸 보이도록 focus/visualViewport 보정
    - v1.3.4 (asset — 웹 전용): R2 사진 동기화·재업로드 근본 수정
        ① 미업로드 사진 자동 재업로드 큐(retryPendingR2Uploads) — data: 원본은 있는데 r2Key가 없는 사진을 로그인 + R2 연결 상태에서 순차 업로드
           · 트리거: 로그인/앱 시작 직후 · online 복귀 · visibilitychange(전면 복귀·쿨다운) · 설정 [지금 올리기] · 동시 중복 업로드 잠금
@@ -106,7 +112,7 @@
     lock: { biometric: false, relock: "1m", credentialId: "" },
     exportFmt: "json"
   };
-  var APP_VERSION = "1.3.4";
+  var APP_VERSION = "1.3.5";
   var PC3_MQ = "(min-width: 1024px)"; // v1.3.0 — PC 3단 패널(1열 메뉴 · 2열 상세 목록 · 3열 인라인 상세) 적용 폭
   var R2_FREE_GB = 10;
   var LIST_PAGE_SIZE = 60;
@@ -560,7 +566,9 @@
     return [e.date || "", e.time || "", e.title || "", String((e.body || "").length), String(e.updatedAt || ""), String(e.rev || 0),
       (e.tags || []).join(","), String(entryPhotoCount(e)), e.location || "", JSON.stringify(e.weather || null),
       /* v1.1.6 — R2 업로드 성공 시 붙는 r2Key도 IndexedDB에 기록되도록 지문에 포함 */
-      (e.photos || []).map(function (p) { return (p && typeof p === "object") ? String(p.r2Key || "") : ""; }).join(",")].join("|");
+      (e.photos || []).map(function (p) { return (p && typeof p === "object") ? String(p.r2Key || "") : ""; }).join(","),
+      /* v1.3.5 — 댓글 추가/수정/삭제도 IndexedDB에 바로 기록되도록 지문에 포함 */
+      (e.comments || []).map(function (c) { return (c && typeof c === "object") ? (String(c.id || "") + ":" + String(c.updatedAt || c.createdAt || "") + ":" + String(c.text || "").length) : ""; }).join(",")].join("|");
   }
   function stampOfTrash(t) {
     var e = t.entry || {};
@@ -858,6 +866,47 @@
   function jsonByteLength(o) {
     try { var s = JSON.stringify(o); if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(s).length; return s.length; } catch (e) { return 0; }
   }
+  /* ---------- v1.3.5: 일기 하단 댓글(내 댓글) ----------
+     entry.comments: [{ id, text, createdAt, updatedAt? }] — 선택 필드(기존 일기·Day One 가져오기·백업 JSON과 100% 하위 호환). */
+  var commentSeq = 0;
+  function newCommentId() {
+    commentSeq++;
+    return "c-" + Date.now().toString(36) + commentSeq.toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+  function normalizeCommentItem(c, idx) {
+    if (!c || typeof c !== "object") return null;
+    var text = typeof c.text === "string" ? c.text.replace(/\r\n/g, "\n") : "";
+    if (!text.trim()) return null;
+    var id = c.id ? String(c.id) : ("c-imp-" + (Number(idx) || 0));
+    var out = { id: id, text: text.slice(0, 1000), createdAt: c.createdAt ? String(c.createdAt) : new Date().toISOString() };
+    if (c.updatedAt) out.updatedAt = String(c.updatedAt);
+    return out;
+  }
+  function normalizeCommentsList(list) {
+    return (Array.isArray(list) ? list : []).map(normalizeCommentItem).filter(Boolean).slice(-200);
+  }
+  function cloudComments(list) {
+    return normalizeCommentsList(list).map(function (c) {
+      var o = { id: c.id, text: c.text, createdAt: c.createdAt };
+      if (c.updatedAt) o.updatedAt = c.updatedAt;
+      return o;
+    });
+  }
+  function entryComments(e) { return normalizeCommentsList(e && e.comments); }
+  function entryCommentCount(e) {
+    if (!e || !Array.isArray(e.comments)) return 0;
+    return e.comments.filter(function (c) { return c && typeof c === "object" && typeof c.text === "string" && c.text.trim(); }).length;
+  }
+  function fmtCommentDate(iso) {
+    var d = new Date(String(iso || ""));
+    if (isNaN(d.getTime())) return String(iso || "").slice(0, 16).replace("T", " ");
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+  function entryCommentBadgeHtml(e, cls) {
+    var n = entryCommentCount(e);
+    if (!n) return "";
+    return '<span class="cm-badge' + (cls ? " " + cls : "") + '" aria-label="내 댓글 ' + n + '개">💬 ' + n + '</span>';
+  }
   function cloudPhotos(photos) {
     return (photos || []).map(function (p) {
       if (typeof p === "string") return { ref: p };
@@ -889,6 +938,7 @@
       weather: e.weather ? cloudWeather(e.weather) : null,
       tags: (e.tags || []).slice(0, 30),
       photos: cloudPhotos(e.photos),
+      comments: cloudComments(e.comments),
       photoRefs: Number(e.photoRefs) || 0,
       createdAt: e.createdAt || null, updatedAt: e.updatedAt || null,
       rev: Math.max(1, Number(e.rev) || 1),
@@ -940,13 +990,14 @@
       id: rd.id || docId, uuid: rd.uuid || null, source: rd.source || "daylog",
       date: rd.date, time: rd.time || "", title: rd.title || "", body: rd.body || "", location: rd.location || "",
       weather: rd.weather || null, tags: Array.isArray(rd.tags) ? rd.tags.slice() : [],
+      comments: normalizeCommentsList(rd.comments),
       photos: photos, photoRefs: (Number(rd.photoRefs) || 0) + extraRefs,
       createdAt: rd.createdAt || null, updatedAt: rd.updatedAt || null,
       rev: Number(rd.rev) || 0
     };
   }
   function entryContentSignature(e) {
-    return JSON.stringify([e.date, e.time, e.title, e.body, e.location, e.tags || [], e.weather || null, cloudPhotos(e.photos)]);
+    return JSON.stringify([e.date, e.time, e.title, e.body, e.location, e.tags || [], e.weather || null, cloudPhotos(e.photos), cloudComments(e.comments)]);
   }
   /* v1.3.4 — pull로 더 최신 원격 일기를 받을 때 사진 목록을 무손실로 합친다.
      - 원격이 localOnly 자리표시자: 이 기기에 원본(data:/r2Key)이 있으면 이 기기 사진을 유지한다(원본 유실 방지).
@@ -1019,7 +1070,7 @@
   function snapshotOfEntry(e, extra) {
     return Object.assign({
       title: e.title, body: e.body, date: e.date, time: e.time, location: e.location,
-      weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []),
+      weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: deepCopy(e.photos || []), comments: deepCopy(e.comments || []),
       savedAt: e.updatedAt || new Date().toISOString()
     }, extra || {});
   }
@@ -1266,6 +1317,10 @@
   function cloudPushNow() {
     if (cloud.pushTimer) { clearTimeout(cloud.pushTimer); cloud.pushTimer = null; }
     return cloudPush();
+  }
+  /* v1.3.5 — 댓글 변경처럼 즉시 동기화가 필요한 일기 변경: IDB 즉시 저장 + 700ms 디바운스 없는 Firestore 푸시 */
+  function pushEntryChangesNow() {
+    return Promise.resolve(persistNow()).catch(function () {}).then(function () { return cloudPushNow(); }).catch(function () { return { ok: false }; });
   }
   function cloudPush() {
     if (!cloud.user || !cloud.db) return Promise.resolve({ ok: false, reason: "no-user" });
@@ -2806,7 +2861,7 @@
     var p = parts(e.date), ph = entryPhotos(e), total = entryPhotoCount(e);
     var wk = WEEK[dowIdx(e.date)];
     var ws = weatherSnapshot(e.weather);
-    var metaHtml = '<span class="meta-time">' + esc(fmtTime(e.time)) + "</span>";
+    var metaHtml = '<span class="meta-time">' + esc(fmtTime(e.time)) + "</span>" + entryCommentBadgeHtml(e);
     if (e.location) metaHtml += '<span class="dot"></span><span class="meta-loc">' + esc(e.location) + "</span>";
     if (ws && (ws.label || ws.temp !== null)) metaHtml += '<span class="dot"></span><span class="meta-wx" title="' + esc(weatherSourceLabel(ws.source)) + '">' + esc((ws.icon || "🌤️") + " " + weatherCompactText(ws)) + "</span>";
     var tagsHtml = (e.tags || []).slice(0, 2).map(function (t) { return '<span class="meta-tag">#' + esc(t) + "</span>"; }).join("");
@@ -3365,7 +3420,7 @@
           '<span class="dp-card-body"><span class="dp-card-title">' + esc(e.title || "(제목 없음)") + "</span>" +
           /* v1.2.6 — 본문이 없는 일기도 요약 칸을 같은 높이로 유지(캘린더 미리보기 카드 높이 고정 · PC 는 .is-empty { display:none }) */
           '<span class="dp-card-excerpt' + (ex ? "" : " is-empty") + '"' + (ex ? "" : ' aria-hidden="true"') + ">" + esc(ex) + "</span>" +
-          '<span class="dp-card-meta">' + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + (tagTxt ? " · " + esc(tagTxt) : "") + "</span></span></button>";
+          '<span class="dp-card-meta">' + entryCommentBadgeHtml(e) + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + (tagTxt ? " · " + esc(tagTxt) : "") + "</span></span></button>";
       }).join("") + "</div>";
     } else {
       html += '<div class="dp-empty"><span class="dp-empty-text">이 날 남긴 기록이 없어요</span>' +
@@ -3562,7 +3617,7 @@
       return '<button class="hero-card' + (ph.length ? "" : " is-text") + '" type="button" data-hero-idx="' + i + '" data-entry="' + esc(e.id) + '" aria-label="' + m.year + "년 " + m.ago + '년 전 오늘 일기">' +
         img +
         '<span class="hero-top"><span class="hero-year"><span class="hy-num">' + m.year + '</span><span class="hy-ago">' + icon("memories") + m.ago + '년 전 오늘</span></span>' +
-        (count ? '<span class="hero-photos-chip">' + icon("image") + "사진 " + count + "장</span>" : "") +
+        (function () { var cmN = entryCommentCount(e); var chips = (count ? '<span class="hero-photos-chip">' + icon("image") + "사진 " + count + "장</span>" : "") + (cmN ? '<span class="hero-comments-chip" aria-label="내 댓글 ' + cmN + '개">💬 ' + cmN + '</span>' : ""); return chips ? '<span class="hero-chips">' + chips + '</span>' : ""; })() +
         "</span>" +
         '<span class="hero-bottom">' +
         (m.entries.length > 1 ? '<span class="hero-title">' + esc(e.title) + " 외 " + (m.entries.length - 1) + "편</span>" : '<span class="hero-title">' + esc(e.title) + "</span>") +
@@ -3590,7 +3645,7 @@
           '<button class="tl-card' + (ph.length && ph[0].isAiIllustration ? " is-ai" : "") + '" type="button" data-entry="' + esc(e.id) + '">' + thumb + (ph.length && ph[0].isAiIllustration ? '<span class="ai-badge ai-badge-tl">AI 삽화</span>' : "") +
           '<span class="tl-card-body"><span class="tl-card-title">' + esc(e.title || "(제목 없음)") + "</span>" +
           (ex ? '<span class="tl-card-excerpt">' + esc(ex) + "</span>" : "") +
-          '<span class="tl-card-meta">' + twx + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + "</span></span></button></div>";
+          '<span class="tl-card-meta">' + entryCommentBadgeHtml(e) + twx + esc(fmtTime(e.time)) + (e.location ? " · " + esc(e.location) : "") + "</span></span></button></div>";
       }).join("");
       tlHtml += cards;
     }
@@ -4354,7 +4409,7 @@
     return list;
   }
   function pushR2ChangesNow() {
-    return Promise.resolve(persistNow()).catch(function () {}).then(function () { return cloudPushNow(); }).catch(function () { return { ok: false }; });
+    return pushEntryChangesNow();
   }
   function resolvePendingR2Task(task) {
     var e = state.entries.find(function (x) { return x.id === task.entryId; });
@@ -4826,6 +4881,7 @@
       items.push({
         uuid: uuid, date: date, time: time, title: tb.title, body: tb.body, tags: tags,
         location: loc, weather: weather, photoRefs: refs, dup: isDup,
+        comments: normalizeCommentsList(e.comments),
         createdAt: d.toISOString(), modifiedAt: e.modifiedDate || null,
         tagList: tags, photoIds: photos.map(function (p) { return typeof p === "string" ? p : (p && (p.identifier || p.filename || p.md5)) || "photo"; })
       });
@@ -4916,6 +4972,7 @@
           id: "do-" + it.uuid, uuid: it.uuid, source: "dayone",
           date: it.date, time: it.time, title: it.title, body: it.body,
           location: it.location, weather: it.weather, tags: it.tags,
+          comments: Array.isArray(it.comments) ? it.comments.slice() : [],
           photos: [], photoRefs: it.photoRefs,
           createdAt: it.createdAt, updatedAt: it.modifiedAt || nowIso, rev: 1, baseRev: 0
         };
@@ -5365,6 +5422,7 @@
             id: "do-" + it.uuid, uuid: it.uuid, source: "dayone",
             date: it.item.date, time: it.item.time, title: it.item.title, body: it.item.body,
             location: it.item.location, weather: it.item.weather, tags: it.item.tags,
+            comments: Array.isArray(it.item.comments) ? it.item.comments.slice() : [],
             photos: [], photoRefs: it.photos.length,
             createdAt: it.item.createdAt, updatedAt: it.item.modifiedAt || nowIso, rev: 1, baseRev: 0
           };
@@ -5750,6 +5808,206 @@
     return '<div class="detail-topbar"><button class="' + topCls + '" type="button" id="detailCloseBtn" aria-label="닫기">' + icon("x") + '</button>' +
       '<div class="dt-actions"><button class="' + topCls + '" type="button" id="detailEditBtn" aria-label="수정">' + icon("pencil") + '</button><button class="' + topCls + '" type="button" id="detailDeleteBtn" aria-label="삭제">' + icon("trash") + "</button></div></div>";
   }
+  /* ============================================================
+     v1.3.5 — 일기 하단 댓글(내 댓글): 💬 내 댓글 (N) · 한 줄 입력 · 수정/삭제
+     - 모바일 상세 시트(detailPanelHtml)와 PC 3단 우측 상세(#pcDetailPane)가 같은 HTML/동작을 공유한다.
+     - 댓글 추가/수정/삭제는 entry.rev·updatedAt을 올리고 persistAll() + 즉시 Firestore 푸시.
+     ============================================================ */
+  var commentEdit = { entryId: null, commentId: null, text: "" };
+  var commentDeleteArm = { entryId: null, commentId: null };
+  function commentSectionHtml(e) {
+    var list = entryComments(e);
+    var editingId = (commentEdit.entryId === e.id) ? commentEdit.commentId : null;
+    var armedId = (commentDeleteArm.entryId === e.id) ? commentDeleteArm.commentId : null;
+    var cards = list.map(function (c) {
+      var dateTxt = fmtCommentDate(c.createdAt);
+      var edited = !!c.updatedAt;
+      if (editingId === c.id) {
+        var editVal = commentEdit.text != null ? commentEdit.text : c.text;
+        return '<div class="cm-item is-editing" data-comment-id="' + esc(c.id) + '">' +
+          '<textarea class="cm-edit-input" data-comment-edit-input rows="2" maxlength="500" aria-label="댓글 수정">' + esc(editVal) + '</textarea>' +
+          '<div class="cm-edit-actions">' +
+          '<button class="btn btn-primary btn-xs" type="button" data-comment-save="' + esc(c.id) + '">저장</button>' +
+          '<button class="btn btn-outline btn-xs" type="button" data-comment-cancel="' + esc(c.id) + '">취소</button>' +
+          '</div></div>';
+      }
+      var actions = armedId === c.id
+        ? '<span class="cm-del-q">지울까요?</span><button class="cm-act danger" type="button" data-comment-delete-confirm="' + esc(c.id) + '">삭제</button><button class="cm-act" type="button" data-comment-delete-cancel="' + esc(c.id) + '">취소</button>'
+        : '<button class="cm-act" type="button" data-comment-edit="' + esc(c.id) + '">수정</button><button class="cm-act danger" type="button" data-comment-delete="' + esc(c.id) + '">삭제</button>';
+      return '<div class="cm-item' + (armedId === c.id ? ' is-armed' : '') + '" data-comment-id="' + esc(c.id) + '">' +
+        '<div class="cm-main"><div class="cm-text">' + esc(c.text) + '</div>' +
+        '<div class="cm-meta"><span class="cm-date">' + esc(dateTxt) + '</span>' + (edited ? '<span class="cm-edited">수정됨</span>' : '') + '</div></div>' +
+        '<div class="cm-actions">' + actions + '</div></div>';
+    }).join("");
+    return '<section class="detail-comments" id="detailComments" data-no-swipe="1" aria-label="내 댓글">' +
+      '<div class="dc-head"><span class="dc-title" id="detailCommentsTitle">💬 내 댓글 (' + list.length + ')</span></div>' +
+      (cards ? '<div class="dc-list" id="detailCommentList">' + cards + '</div>' : '<div class="dc-empty" id="detailCommentEmpty">아직 댓글이 없어요 · 지금의 생각을 한 줄 남겨 보세요.</div>') +
+      '<div class="dc-compose">' +
+      '<textarea class="dc-input" id="detailCommentInput" data-comment-input rows="1" maxlength="500" placeholder="지금의 생각을 한 줄 남겨 보세요..." aria-label="내 댓글 입력"></textarea>' +
+      '<button class="btn btn-primary btn-sm dc-submit" type="button" id="detailCommentSubmit">등록</button>' +
+      '</div></section>';
+  }
+  function entryFromDetailTarget(t) {
+    if (t && t.closest) {
+      var panel = t.closest(".detail-panel");
+      if (panel && panel.getAttribute("data-entry-id")) return detailEntryById(panel.getAttribute("data-entry-id"));
+      var inner = t.closest(".pcd-inner[data-entry-id]");
+      if (inner && inner.getAttribute("data-entry-id")) return detailEntryById(inner.getAttribute("data-entry-id"));
+    }
+    return detailEntryById(state.detailId);
+  }
+  function commentScopeForEntry(entryId) {
+    if (pc3Active()) {
+      var pc = document.querySelector("#pcDetailPane .pcd-inner");
+      if (pc && pc.getAttribute("data-entry-id") === entryId) return pc;
+    }
+    var cur = document.querySelector(".detail-panel[data-slot='curr']");
+    if (cur && cur.getAttribute("data-entry-id") === entryId) return cur;
+    var panels = document.querySelectorAll(".detail-panel[data-entry-id]");
+    for (var i = 0; i < panels.length; i++) { if (panels[i].getAttribute("data-entry-id") === entryId) return panels[i]; }
+    return null;
+  }
+  function refreshDetailComments(entry, opts) {
+    if (!entry) return;
+    var nodes = document.querySelectorAll(".detail-comments");
+    for (var i = 0; i < nodes.length; i++) {
+      var holder = nodes[i].closest("[data-entry-id]");
+      if (!holder || holder.getAttribute("data-entry-id") !== entry.id) continue;
+      var tmp = document.createElement("div");
+      tmp.innerHTML = commentSectionHtml(entry);
+      var fresh = tmp.firstChild;
+      if (fresh && nodes[i].parentNode) nodes[i].parentNode.replaceChild(fresh, nodes[i]);
+    }
+    if (opts && opts.focus) focusCommentControl(entry.id, opts.focus);
+  }
+  function focusCommentControl(entryId, kind) {
+    setTimeout(function () {
+      var scope = commentScopeForEntry(entryId);
+      if (!scope) return;
+      var el = kind === "edit" ? scope.querySelector(".cm-item.is-editing [data-comment-edit-input]") : scope.querySelector("#detailCommentInput");
+      if (!el) return;
+      try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
+      if (kind === "edit" && typeof el.setSelectionRange === "function") { try { el.setSelectionRange(el.value.length, el.value.length); } catch (e3) {} }
+      try { el.scrollIntoView({ block: "nearest" }); } catch (e4) {}
+    }, 60);
+  }
+  function addEntryComment(entry, rawText) {
+    if (!entry) return null;
+    var text = String(rawText == null ? "" : rawText).replace(/\r\n/g, "\n").trim();
+    if (!text) return null;
+    if (text.length > 500) text = text.slice(0, 500);
+    var nowIso = new Date().toISOString();
+    var c = { id: newCommentId(), text: text, createdAt: nowIso };
+    var list = entryComments(entry);
+    list.push(c);
+    entry.comments = list.slice(-200);
+    entry.rev = (Number(entry.rev) || 1) + 1;
+    entry.updatedAt = nowIso;
+    persistAll();
+    pushEntryChangesNow();
+    return c;
+  }
+  function updateEntryComment(entry, cid, rawText) {
+    if (!entry) return null;
+    var text = String(rawText == null ? "" : rawText).replace(/\r\n/g, "\n").trim();
+    if (!text) return null;
+    if (text.length > 500) text = text.slice(0, 500);
+    var list = entryComments(entry);
+    var c = list.filter(function (x) { return x.id === cid; })[0];
+    if (!c) return null;
+    if (c.text === text) return c;
+    c.text = text;
+    c.updatedAt = new Date().toISOString();
+    entry.comments = list;
+    entry.rev = (Number(entry.rev) || 1) + 1;
+    entry.updatedAt = c.updatedAt;
+    persistAll();
+    pushEntryChangesNow();
+    return c;
+  }
+  function deleteEntryComment(entry, cid) {
+    if (!entry) return false;
+    var list = entryComments(entry);
+    var next = list.filter(function (x) { return x.id !== cid; });
+    if (next.length === list.length) return false;
+    entry.comments = next;
+    var nowIso = new Date().toISOString();
+    entry.rev = (Number(entry.rev) || 1) + 1;
+    entry.updatedAt = nowIso;
+    persistAll();
+    pushEntryChangesNow();
+    return true;
+  }
+  function submitEntryComment(entry, rawText) {
+    if (!entry) return false;
+    var c = addEntryComment(entry, rawText);
+    if (!c) return false;
+    renderAll();
+    refreshDetailComments(entry, { focus: "input" });
+    return true;
+  }
+  function startCommentEdit(entry, cid) {
+    var c = entryComments(entry).filter(function (x) { return x.id === cid; })[0];
+    if (!c) return;
+    commentEdit = { entryId: entry.id, commentId: cid, text: c.text };
+    commentDeleteArm = { entryId: null, commentId: null };
+    refreshDetailComments(entry, { focus: "edit" });
+  }
+  function saveCommentEdit(entry, cid, rawText) {
+    if (!entry) return false;
+    var text = String(rawText == null ? "" : rawText).replace(/\r\n/g, "\n").trim();
+    if (!text) { toast("댓글 내용을 먼저 적어 주세요", { type: "warn", icon: "info", duration: 1800 }); return false; }
+    var res = updateEntryComment(entry, cid, text);
+    commentEdit = { entryId: null, commentId: null, text: "" };
+    commentDeleteArm = { entryId: null, commentId: null };
+    renderAll();
+    refreshDetailComments(entry, { focus: "input" });
+    return !!res;
+  }
+  function cancelCommentEdit(entry) {
+    commentEdit = { entryId: null, commentId: null, text: "" };
+    commentDeleteArm = { entryId: null, commentId: null };
+    refreshDetailComments(entry);
+  }
+  function armCommentDelete(entry, cid) {
+    commentEdit = { entryId: null, commentId: null, text: "" };
+    commentDeleteArm = { entryId: entry.id, commentId: cid };
+    refreshDetailComments(entry);
+  }
+  function confirmCommentDelete(entry, cid) {
+    if (!entry) return;
+    deleteEntryComment(entry, cid);
+    commentDeleteArm = { entryId: null, commentId: null };
+    renderAll();
+    refreshDetailComments(entry);
+  }
+  /* 상세(모바일 모달 · PC 3열) 댓글 영역 클릭 처리 — 처리했으면 true */
+  function handleCommentClick(ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return false;
+    if (!t.closest(".detail-comments")) return false;
+    var entry = entryFromDetailTarget(t);
+    if (!entry) return true;
+    var btn;
+    if ((btn = t.closest("[data-comment-edit]"))) { startCommentEdit(entry, btn.getAttribute("data-comment-edit")); return true; }
+    if (t.closest("[data-comment-cancel]")) { cancelCommentEdit(entry); return true; }
+    if ((btn = t.closest("[data-comment-save]"))) {
+      var card = t.closest(".cm-item");
+      var ta = card && card.querySelector("[data-comment-edit-input]");
+      saveCommentEdit(entry, btn.getAttribute("data-comment-save"), ta ? ta.value : (commentEdit.text || ""));
+      return true;
+    }
+    if ((btn = t.closest("[data-comment-delete]"))) { armCommentDelete(entry, btn.getAttribute("data-comment-delete")); return true; }
+    if (t.closest("[data-comment-delete-cancel]")) { commentDeleteArm = { entryId: null, commentId: null }; refreshDetailComments(entry); return true; }
+    if ((btn = t.closest("[data-comment-delete-confirm]"))) { confirmCommentDelete(entry, btn.getAttribute("data-comment-delete-confirm")); return true; }
+    if (t.closest("#detailCommentSubmit")) {
+      var scope = t.closest(".detail-comments");
+      var inp = scope && scope.querySelector("#detailCommentInput");
+      submitEntryComment(entry, inp ? inp.value : "");
+      return true;
+    }
+    return true;
+  }
   /* v1.2.9 — 3패널 캐러셀의 한 패널(히어로 + 본문) HTML. 상단 ✕/✏️/🗑️ 바는 시트에 고정(detailTopbarHtml)이라
      패널이 옆으로 움직여도 버튼은 제자리다. */
   function detailPanelHtml(e) {
@@ -5819,7 +6077,7 @@
       '<h2 class="detail-title">' + esc(e.title || "(제목 없음)") + "</h2>" +
       (metaChips ? '<div class="detail-meta">' + metaChips + "</div>" : "") +
       '<div class="detail-text">' + bodyHtml + "</div>" +
-      aiCreateRow + gallery + photoSaveBar + aiRemoveRow + refNote + localOnlyNote + memLink +
+      aiCreateRow + gallery + photoSaveBar + aiRemoveRow + refNote + localOnlyNote + commentSectionHtml(e) + memLink +
       '<div class="detail-info">' +
       '<div class="detail-info-row"><span class="di-l">' + icon("pencil") + '출처</span><span class="di-v">' + srcLabel + "</span></div>" +
       '<div class="detail-info-row"><span class="di-l">' + icon("timer") + '마지막 수정</span><span class="di-v">' + esc(fmtStamp(e.updatedAt || e.createdAt)) + "</span></div>" +
@@ -5900,9 +6158,11 @@
     var last = revs[revs.length - 1];
     confirmDialog({ title: "이전 버전으로 되돌릴까요?", body: "지금 내용은 이전 버전 목록에 남아 있어요. " + fmtStamp(last.savedAt) + " 저장본으로 돌아가요.", confirmText: "되돌리기", cancelText: "취소", icon: "history", iconClass: "accent" }).then(function (ok) {
       if (!ok) return;
-      var cur = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(e.photos || []), savedAt: e.updatedAt || new Date().toISOString() };
+      var cur = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(e.photos || []), comments: deepCopy(e.comments || []), savedAt: e.updatedAt || new Date().toISOString() };
       state.revs[e.id] = revs.slice(0, -1).concat([cur]).slice(-MAX_REVISIONS);
       e.title = last.title; e.body = last.body; e.date = last.date; e.time = last.time; e.location = last.location; e.weather = last.weather; e.tags = last.tags; e.photos = last.photos;
+      /* v1.3.5 — 이전 버전 스냅샷에 댓글이 있으면 함께 되돌리고, 예전 스냅샷(댓글 필드 없음)이면 지금 댓글을 보존한다 */
+      if (Array.isArray(last.comments)) e.comments = deepCopy(last.comments);
       e.rev = (Number(e.rev) || 1) + 1;
       e.updatedAt = new Date().toISOString();
       persistAll(); renderDetail(); renderAll();
@@ -5913,6 +6173,7 @@
   function pcPaneClick(ev) {
     var t = ev.target;
     if (!t || !t.closest) return;
+    if (handleCommentClick(ev)) return;
     var pView = t.closest("[data-photo-view]");
     if (pView) {
       var eView = detailEntryById(state.detailId);
@@ -6864,7 +7125,7 @@
     if (!e) return null;
     var nowIso = new Date().toISOString();
     /* 직전 원본을 리비전 스냅샷으로 먼저 안전하게 보관 (최대 20건) */
-    var snapshot = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(e.photos || []), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
+    var snapshot = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(e.photos || []), comments: deepCopy(e.comments || []), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
     state.revs[e.id] = (state.revs[e.id] || []).concat([snapshot]).slice(-MAX_REVISIONS);
     e.title = String(ed.title || "").trim() || "(제목 없음)"; e.body = String(ed.body || "").trim();
     e.date = ed.date; e.time = ed.time; e.location = String(ed.location || "").trim();
@@ -7259,7 +7520,7 @@
         var e2 = target.entry;
         var nowIso = new Date().toISOString();
         /* 직전 원본을 리비전 스냅샷으로 먼저 보관(최대 20건) — 붙인 뒤에도 되돌리기·삭제 가능 */
-        var snap = { title: e2.title, body: e2.body, date: e2.date, time: e2.time, location: e2.location, weather: deepCopy(e2.weather || {}), tags: (e2.tags || []).slice(), photos: revPhotos(e2.photos || []), savedAt: e2.updatedAt || nowIso, rev: Number(e2.rev) || 1 };
+        var snap = { title: e2.title, body: e2.body, date: e2.date, time: e2.time, location: e2.location, weather: deepCopy(e2.weather || {}), tags: (e2.tags || []).slice(), photos: revPhotos(e2.photos || []), comments: deepCopy(e2.comments || []), savedAt: e2.updatedAt || nowIso, rev: Number(e2.rev) || 1 };
         state.revs[e2.id] = (state.revs[e2.id] || []).concat([snap]).slice(-MAX_REVISIONS);
         e2.photos = (e2.photos || []).concat([photo]);
         e2.rev = (Number(e2.rev) || 1) + 1;
@@ -7285,7 +7546,7 @@
     for (var i = 0; i < before.length; i++) { if (before[i] && typeof before[i] === "object" && before[i].isAiIllustration) { idx = i; break; } }
     if (idx < 0) return;
     var nowIso = new Date().toISOString();
-    var snap = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(before), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
+    var snap = { title: e.title, body: e.body, date: e.date, time: e.time, location: e.location, weather: deepCopy(e.weather || {}), tags: (e.tags || []).slice(), photos: revPhotos(before), comments: deepCopy(e.comments || []), savedAt: e.updatedAt || nowIso, rev: Number(e.rev) || 1 };
     state.revs[e.id] = (state.revs[e.id] || []).concat([snap]).slice(-MAX_REVISIONS);
     e.photos = before.slice(0, idx).concat(before.slice(idx + 1));
     e.rev = (Number(e.rev) || 1) + 1;
@@ -7350,6 +7611,7 @@
         return {
           id: e.id, uuid: e.uuid || null, date: e.date, time: e.time, title: e.title, body: e.body,
           location: e.location || "", weather: e.weather || null, tags: e.tags || [],
+          comments: cloudComments(e.comments),
           photos: (e.photos || []).map(function (p) {
             if (typeof p === "string") { var m = PHOTOS[p]; return m ? { ref: p, src: m.src, alt: m.alt } : { ref: p }; }
             var outP = { src: p.src && p.src.length < 300 ? p.src : "(embedded image)", alt: p.alt || "" };
@@ -8094,6 +8356,7 @@
     bindPhotoViewer();
     // 상세 시트
     $("#detailRoot").addEventListener("click", function (ev) {
+      if (handleCommentClick(ev)) return;
       var pView = ev.target.closest("[data-photo-view]");
       if (pView) {
         var pvPanel = pView.closest(".detail-panel");
@@ -8130,6 +8393,48 @@
       if (ev.target.closest("#detailAiRemoveBtn")) { removeAiIllustrationFromDetail(); return; }
       if (ev.target.closest("#detailRestoreRev")) { restoreEntryRevisionFlow(); return; }
     });
+    /* v1.3.5 — 댓글 입력: Enter 등록(Shift+Enter 줄바꿈) · 수정 텍스트 입력 유지 · 포커스/키보드 시 입력칸 보임 */
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Enter" || ev.isComposing || ev.keyCode === 229) return;
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.id === "detailCommentInput") {
+        if (ev.shiftKey) return;
+        ev.preventDefault();
+        var cEntry = entryFromDetailTarget(t);
+        if (cEntry) submitEntryComment(cEntry, t.value);
+        return;
+      }
+      if (t.getAttribute && t.getAttribute("data-comment-edit-input") != null) {
+        ev.preventDefault();
+        var eEntry = entryFromDetailTarget(t);
+        var card = t.closest(".cm-item");
+        var saveBtn = card && card.querySelector("[data-comment-save]");
+        if (eEntry && saveBtn) saveCommentEdit(eEntry, saveBtn.getAttribute("data-comment-save"), t.value);
+      }
+    });
+    document.addEventListener("input", function (ev) {
+      var t = ev.target;
+      if (t && t.getAttribute && t.getAttribute("data-comment-edit-input") != null && commentEdit.commentId) commentEdit.text = String(t.value || "");
+    });
+    document.addEventListener("focusin", function (ev) {
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.id === "detailCommentInput" || (t.getAttribute && t.getAttribute("data-comment-edit-input") != null)) {
+        setTimeout(function () { try { t.scrollIntoView({ block: "nearest" }); } catch (e) {} }, 120);
+      }
+    });
+    if (window.visualViewport && window.visualViewport.addEventListener) {
+      var commentVvTimer = null;
+      window.visualViewport.addEventListener("resize", function () {
+        var ae = document.activeElement;
+        if (!ae || !ae.closest) return;
+        if (ae.id === "detailCommentInput" || (ae.getAttribute && ae.getAttribute("data-comment-edit-input") != null)) {
+          if (commentVvTimer) clearTimeout(commentVvTimer);
+          commentVvTimer = setTimeout(function () { try { ae.scrollIntoView({ block: "nearest" }); } catch (e) {} }, 90);
+        }
+      });
+    }
     // 작성 시트
     /* v1.1.1 — 바깥 여백(배경) 터치로 나가도 즉시 자동 저장 (엣지 스와이프·뒤로가기와 동일한 flush) */
     $("#composerRoot").addEventListener("click", function (ev) {
@@ -8373,6 +8678,10 @@
     r2Api: { test: r2TestConnection, uploadPhoto: queueR2PhotoUpload, deletePhotos: deleteR2PhotosForKeys,
       retryPending: retryPendingR2Uploads, pendingList: pendingR2PhotosList, pendingCount: pendingR2PhotosCount,
       manualUpload: manualUploadPendingR2, syncState: r2SyncState, state: function () { return deepCopy(r2Retry); } },
+    /* v1.3.5 진단 휵 — 일기 하단 댓글(내 댓글) */
+    commentApi: { add: addEntryComment, update: updateEntryComment, del: deleteEntryComment, list: entryComments, count: entryCommentCount,
+      fmt: fmtCommentDate, normalize: normalizeCommentsList, cloud: cloudComments, pushNow: pushEntryChangesNow },
+    exportApi: { payload: exportPayload },
     // v1.1.8 진단 훅 — 실제 R2 사용량
     r2StatsApi: {
       get: function () { return { status: r2Stats.status, data: r2Stats.data ? deepCopy(r2Stats.data) : null, fetchedAt: r2Stats.fetchedAt, error: r2Stats.error, uid: r2Stats.uid }; },

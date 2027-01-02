@@ -1,7 +1,7 @@
 {
   "name": "데이로그 — 하루를 남기는 가장 조용한 방법",
   "short_name": "데이로그",
-  "description": "Day One 감성의 조용한 사진 일기장. 캘린더·과거의 오늘·백업·지문 잠금·Firebase 동기화·R2 사진 보관·Cloudflare AI 삽화까지. (v1.3.4)",
+  "description": "Day One 감성의 조용한 사진 일기장. 캘린더·과거의 오늘·백업·지문 잠금·Firebase 동기화·R2 사진 보관·Cloudflare AI 삽화까지. (v1.3.5)",
   "lang": "ko",
   "dir": "ltr",
   "start_url": "./index.html",
